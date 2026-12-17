@@ -3,9 +3,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
   Calculator,
+  Check,
   ChevronDown,
   ChevronUp,
   Download,
+  Edit3,
   Eye,
   EyeOff,
   FileText,
@@ -187,6 +189,7 @@ export function QuotationGenerator({
   >({});
   const [addingToMealKey, setAddingToMealKey] = useState<string | null>(null);
   const [newIngSelection, setNewIngSelection] = useState<string>("Egg");
+  const [editingMenuKey, setEditingMenuKey] = useState<string | null>(null);
 
   const perMealTargets = useMemo(
     () =>
@@ -217,6 +220,7 @@ export function QuotationGenerator({
 
   useEffect(() => {
     setEditedMealsByKey({});
+    setEditingMenuKey(null);
   }, [autoScaledMenu]);
 
   const scaledMenu = useMemo(
@@ -1256,10 +1260,10 @@ export function QuotationGenerator({
               <div className="flex flex-wrap items-center justify-between gap-2 px-1">
                 <div className="flex items-center gap-2 text-xs text-muted-foreground">
                   <span className="font-semibold text-foreground">
-                    6-Day Inline Editable Menu
+                    6-Day Meal Plan
                   </span>
                   <span>
-                    · Adjust dishes or ingredient counts below — macros, food cost, quote price &amp; stickers update live.
+                    · Click <strong>Edit</strong> on any meal to customize dishes or quantities.
                   </span>
                 </div>
                 {Object.keys(editedMealsByKey).length > 0 && (
@@ -1271,7 +1275,10 @@ export function QuotationGenerator({
                       size="sm"
                       variant="outline"
                       type="button"
-                      onClick={() => setEditedMealsByKey({})}
+                      onClick={() => {
+                        setEditedMealsByKey({});
+                        setEditingMenuKey(null);
+                      }}
                     >
                       <RotateCcw className="h-3.5 w-3.5" /> Reset All Meals
                     </Button>
@@ -1279,7 +1286,7 @@ export function QuotationGenerator({
                 )}
               </div>
 
-              <div className="grid gap-4 lg:grid-cols-2">
+              <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
                 {(schedule === "mon_to_fri"
                   ? DAYS_OF_WEEK.slice(0, 5)
                   : DAYS_OF_WEEK
@@ -1310,45 +1317,108 @@ export function QuotationGenerator({
                       key={day}
                       className="overflow-hidden rounded-2xl border border-primary/20 bg-card shadow-sm"
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-primary/15 bg-accent/40 px-4 py-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-primary/15 bg-accent/40 px-3.5 py-2.5">
                         <div className="flex items-center gap-2">
-                          <span className="h-2.5 w-2.5 rounded-full bg-primary" />
+                          <span className="h-2 w-2 rounded-full bg-primary" />
                           <span className="text-sm font-bold text-primary">
                             {day}
                           </span>
                         </div>
-                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <div className="flex flex-wrap items-center gap-1 text-[10px]">
                           <span className="rounded-full bg-primary/15 px-2 py-0.5 font-bold text-primary">
                             {dayP}g P
                           </span>
                           <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-bold text-emerald-800">
                             {dayCal} kcal
                           </span>
-                          <span className="rounded-full bg-muted px-2 py-0.5 font-medium text-muted-foreground">
-                            {dayC}g C
-                          </span>
-                          <span className="rounded-full bg-muted px-2 py-0.5 font-medium text-muted-foreground">
-                            {dayF}g F
-                          </span>
-                          <span className="rounded-full bg-muted px-2 py-0.5 font-medium text-muted-foreground">
-                            {dayFib}g Fib
+                          <span className="rounded-full bg-muted px-1.5 py-0.5 text-muted-foreground">
+                            {dayC}g C · {dayF}g F · {dayFib}g Fib
                           </span>
                         </div>
                       </div>
 
-                      <div className="space-y-3 p-3.5">
+                      <div className="space-y-2.5 p-3">
                         {meals.map((m) => {
                           const mealKey = `${m.day}:${m.meal}`;
                           const isMealEdited = Boolean(editedMealsByKey[mealKey]);
+                          const isEditingThisMeal = editingMenuKey === mealKey;
+
+                          if (!isEditingThisMeal) {
+                            return (
+                              <div
+                                key={m.meal}
+                                className={`space-y-1.5 rounded-xl border p-2.5 text-xs transition ${
+                                  isMealEdited
+                                    ? "border-primary/40 bg-accent/20"
+                                    : "border-border/70 bg-muted/15"
+                                }`}
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="min-w-0 flex-1">
+                                    <span className="font-bold text-primary">
+                                      {m.mealLabel}:
+                                    </span>{" "}
+                                    <span className="font-semibold text-foreground">
+                                      {m.title}
+                                    </span>
+                                  </div>
+                                  <div className="flex shrink-0 items-center gap-1">
+                                    {isMealEdited && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          resetInlineMeal(m.day, m.meal)
+                                        }
+                                        className="inline-flex items-center gap-0.5 rounded-md border border-primary/30 bg-card px-1.5 py-0.5 text-[10px] font-semibold text-primary hover:bg-primary/10"
+                                        title="Reset meal to auto-generated baseline"
+                                      >
+                                        <RotateCcw className="h-2.5 w-2.5" /> Reset
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditingMenuKey(mealKey)}
+                                      className="inline-flex items-center gap-1 rounded-md border bg-card px-2 py-0.5 text-[11px] font-semibold text-foreground hover:border-primary/50 hover:text-primary"
+                                    >
+                                      <Edit3 className="h-3 w-3" /> Edit
+                                    </button>
+                                  </div>
+                                </div>
+
+                                <div className="flex flex-wrap gap-1 text-[10px]">
+                                  <span className="rounded bg-emerald-50 px-1.5 py-0.5 font-semibold text-emerald-800">
+                                    P: {m.scaledMacros.protein}g
+                                  </span>
+                                  <span className="rounded bg-primary/10 px-1.5 py-0.5 font-semibold text-primary">
+                                    {m.scaledMacros.calories} kcal
+                                  </span>
+                                  <span className="rounded bg-card px-1.5 py-0.5 text-muted-foreground ring-1 ring-border/60">
+                                    C: {m.scaledMacros.carbs}g
+                                  </span>
+                                  <span className="rounded bg-card px-1.5 py-0.5 text-muted-foreground ring-1 ring-border/60">
+                                    F: {m.scaledMacros.fat}g
+                                  </span>
+                                  <span className="rounded bg-card px-1.5 py-0.5 text-muted-foreground ring-1 ring-border/60">
+                                    Fib: {m.scaledMacros.fiber}g
+                                  </span>
+                                </div>
+
+                                <div className="text-[11px] leading-relaxed text-foreground/80">
+                                  {m.ingredients
+                                    .map(
+                                      (i) =>
+                                        `${i.name} (${formatIngredientQty(i.scaledQty, i.unit)})`
+                                    )
+                                    .join(", ")}
+                                </div>
+                              </div>
+                            );
+                          }
 
                           return (
                             <div
                               key={m.meal}
-                              className={`space-y-2.5 rounded-xl border p-3 transition ${
-                                isMealEdited
-                                  ? "border-primary/40 bg-accent/20"
-                                  : "border-border/80 bg-muted/20"
-                              }`}
+                              className="space-y-2.5 rounded-xl border border-primary/50 bg-accent/25 p-3 shadow-xs"
                             >
                               <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -1368,7 +1438,7 @@ export function QuotationGenerator({
                                       )
                                     }
                                     aria-label={`${day} ${m.mealLabel} dish title`}
-                                    className="min-w-0 flex-1 rounded-lg border border-transparent bg-transparent px-2 py-1 text-xs font-bold text-foreground transition hover:border-border focus:border-primary focus:bg-card focus:outline-none"
+                                    className="min-w-0 flex-1 rounded-lg border border-primary/30 bg-card px-2 py-1 text-xs font-bold text-foreground focus:border-primary focus:outline-none"
                                   />
                                 </div>
                                 <div className="flex items-center gap-1.5">
@@ -1387,6 +1457,16 @@ export function QuotationGenerator({
                                       <RotateCcw className="h-3 w-3" /> Reset
                                     </button>
                                   )}
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingMenuKey(null);
+                                      setAddingToMealKey(null);
+                                    }}
+                                    className="inline-flex items-center gap-1 rounded-md bg-primary px-2 py-0.5 text-[11px] font-semibold text-primary-foreground hover:opacity-90"
+                                  >
+                                    <Check className="h-3 w-3" /> Done
+                                  </button>
                                 </div>
                               </div>
 
@@ -1432,7 +1512,7 @@ export function QuotationGenerator({
                                             recalculateEditedMeal(m, next)
                                           );
                                         }}
-                                        className="min-w-[120px] flex-1 rounded border border-transparent bg-transparent px-1 py-0.5 text-xs font-medium text-foreground hover:border-border focus:border-primary focus:outline-none"
+                                        className="min-w-[110px] flex-1 rounded border border-transparent bg-transparent px-1 py-0.5 text-xs font-medium text-foreground hover:border-border focus:border-primary focus:outline-none"
                                       />
 
                                       <div className="flex items-center gap-1.5">
