@@ -7,14 +7,17 @@ import {
   Check,
   ChevronRight,
   CreditCard,
+  Download,
   Edit3,
   History,
+  Plus,
   RotateCcw,
   Search,
   Trash2,
   Undo2,
   UserCheck,
   UserX,
+  UtensilsCrossed,
 } from "lucide-react";
 import {
   calculatePaymentSplit,
@@ -27,7 +30,18 @@ import {
   EditableAllocationPreview,
   sumAllocation,
 } from "@/components/shared/EditableAllocationPreview";
-import { ACTIVITY_OPTIONS } from "@/lib/scaling";
+import {
+  DAYS_OF_WEEK,
+  type IngredientUnit,
+  type MacroRole,
+} from "@/lib/master-menu";
+import { downloadCustomerStickersPdf } from "@/lib/pdf-export";
+import {
+  ACTIVITY_OPTIONS,
+  formatIngredientQty,
+  type ScaledIngredient,
+  type ScaledMeal,
+} from "@/lib/scaling";
 import {
   addDays,
   buildPlanDays,
@@ -54,6 +68,7 @@ import {
   undoOrRevertPaymentEntry,
   unmarkMealStatus,
   updateClientPlanAndPayment,
+  updateClientSubscriptionMenu,
   upgradeOrRenewSubscription,
   type ClientRecord,
   type PaymentEntryRecord,
@@ -90,6 +105,10 @@ export function ClientListAndProfile({
   );
   const [showPaymentHistory, setShowPaymentHistory] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<ClientRecord | null>(null);
+  const [viewMenuTarget, setViewMenuTarget] = useState<{
+    client: ClientRecord;
+    sub: SubscriptionRecord;
+  } | null>(null);
 
   const selectedClient = data.clients.find((c) => c.id === selectedClientId);
 
@@ -133,6 +152,7 @@ export function ClientListAndProfile({
           onOpenPay={(payment) => setPayModal({ client: selectedClient, payment })}
           onOpenEdit={() => setEditClientTarget(selectedClient)}
           onOpenPaymentHistory={() => setShowPaymentHistory(true)}
+          onOpenMenu={(sub) => setViewMenuTarget({ client: selectedClient, sub })}
           onRequestDelete={() => setDeleteTarget(selectedClient)}
         />
       ) : (
@@ -290,6 +310,17 @@ export function ClientListAndProfile({
                           >
                             26-Box Profile
                           </Button>
+                          {latestSub && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={() =>
+                                setViewMenuTarget({ client, sub: latestSub })
+                              }
+                            >
+                              <UtensilsCrossed className="h-3.5 w-3.5" /> View Menu
+                            </Button>
+                          )}
                           <Button
                             size="sm"
                             variant="outline"
@@ -387,6 +418,15 @@ export function ClientListAndProfile({
           }}
         />
       )}
+
+      {viewMenuTarget && (
+        <ClientMenuModal
+          data={data}
+          client={viewMenuTarget.client}
+          sub={viewMenuTarget.sub}
+          onClose={() => setViewMenuTarget(null)}
+        />
+      )}
     </div>
   );
 }
@@ -399,6 +439,7 @@ export function ClientProfileView({
   onOpenPay,
   onOpenEdit,
   onOpenPaymentHistory,
+  onOpenMenu,
   onRequestDelete,
 }: {
   data: TfbData;
@@ -411,6 +452,7 @@ export function ClientProfileView({
   onOpenPay: (payment: PaymentRecord) => void;
   onOpenEdit: () => void;
   onOpenPaymentHistory: () => void;
+  onOpenMenu: (sub: SubscriptionRecord) => void;
   onRequestDelete: () => void;
 }) {
   const qc = useQueryClient();
@@ -528,6 +570,15 @@ export function ClientProfileView({
           <ArrowLeft className="h-3.5 w-3.5" /> Back to Clients
         </Button>
         <div className="flex flex-wrap gap-2">
+          {activeSub && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => onOpenMenu(activeSub)}
+            >
+              <UtensilsCrossed className="h-3.5 w-3.5" /> View Menu
+            </Button>
+          )}
           <Button size="sm" variant="outline" onClick={onOpenEdit}>
             <Edit3 className="h-3.5 w-3.5" /> Edit Plan &amp; Amount
           </Button>
@@ -2242,6 +2293,591 @@ function DeleteClientModal({
           </Button>
         </div>
       </div>
+    </Modal>
+  );
+}
+
+
+function buildClientFallbackMenu(
+  data: TfbData,
+  sub: SubscriptionRecord
+): ScaledMeal[] {
+  const activeDays =
+    sub.schedule === "mon_to_fri" ? DAYS_OF_WEEK.slice(0, 5) : DAYS_OF_WEEK;
+  const activeMealTypes = new Set(
+    sub.meals.map((m) => m.meal.toLowerCase() as MealType)
+  );
+  return data.masterMenu
+    .filter((m) => activeDays.includes(m.day) && activeMealTypes.has(m.meal))
+    .map((m) => ({
+      day: m.day,
+      dayIndex: m.dayIndex,
+      meal: m.meal,
+      mealLabel: m.mealLabel,
+      title: m.title,
+      baseCost: m.baseCost,
+      scaledCost: m.baseCost,
+      baseMacros: { ...m.macros },
+      scaledMacros: { ...m.macros },
+      ingredients: m.ingredients.map((i) => ({
+        ...i,
+        scaledQty: i.qty,
+        scaledCost: i.baseCost,
+        isScaled: false,
+      })),
+    }));
+}
+
+function ClientMenuModal({
+  data,
+  client,
+  sub,
+  onClose,
+}: {
+  data: TfbData;
+  client: ClientRecord;
+  sub: SubscriptionRecord;
+  onClose: () => void;
+}) {
+  const qc = useQueryClient();
+  const [menuItems, setMenuItems] = useState<ScaledMeal[]>(() =>
+    sub.scaled_menu && sub.scaled_menu.length > 0
+      ? sub.scaled_menu
+      : buildClientFallbackMenu(data, sub)
+  );
+  const [editingMeal, setEditingMeal] = useState<ScaledMeal | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const visibleDays =
+    sub.schedule === "mon_to_fri" ? DAYS_OF_WEEK.slice(0, 5) : DAYS_OF_WEEK;
+  const activeMealTypes = new Set(
+    sub.meals.map((m) => m.meal.toLowerCase() as MealType)
+  );
+
+  async function handleSaveMeal(updated: ScaledMeal) {
+    const nextMenu = menuItems.map((m) =>
+      m.day === updated.day && m.meal === updated.meal ? updated : m
+    );
+    setBusy(true);
+    try {
+      await updateClientSubscriptionMenu({
+        client,
+        sub,
+        scaledMenu: nextMenu,
+      });
+      setMenuItems(nextMenu);
+      await qc.invalidateQueries({ queryKey: ["tfb-data"] });
+      toast.success(
+        `Updated ${updated.day} ${updated.mealLabel} menu for ${client.name}! Kitchen prep synced.`
+      );
+      setEditingMeal(null);
+    } catch (e: any) {
+      toast.error(e.message || "Failed to save client menu");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <Modal
+        open
+        onClose={onClose}
+        title={`Client Menu: ${client.name} (${client.code})`}
+        subtitle={`${sub.type.toUpperCase()} · ${sub.duration_days} Days (${sub.schedule === "mon_to_sat" ? "Mon–Sat" : "Mon–Fri"}) · ${sub.meals.map((m) => m.meal).join(", ")}`}
+        maxWidth="max-w-5xl"
+      >
+        <div className="space-y-4 text-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-muted/40 px-3.5 py-2.5 text-xs">
+            <div className="text-muted-foreground">
+              This is the exact rotating menu &amp; gram quantities synced to Kitchen Prep for{" "}
+              <strong className="text-foreground">{client.name}</strong>. Click{" "}
+              <strong>Edit</strong> on any dish to customize it for this client.
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                downloadCustomerStickersPdf({
+                  customerName: client.name,
+                  phone: client.phone,
+                  scaledMenu: menuItems.filter(
+                    (m) =>
+                      visibleDays.includes(m.day) && activeMealTypes.has(m.meal)
+                  ),
+                })
+              }
+            >
+              <Download className="h-3.5 w-3.5" /> Download Stickers
+            </Button>
+          </div>
+
+          <div className="grid gap-3 md:grid-cols-2">
+            {visibleDays.map((day) => {
+              const dayMeals = menuItems.filter(
+                (m) => m.day === day && activeMealTypes.has(m.meal)
+              );
+              const dayProtein = Math.round(
+                dayMeals.reduce((s, m) => s + m.scaledMacros.protein, 0) * 10
+              ) / 10;
+              const dayCalories = Math.round(
+                dayMeals.reduce((s, m) => s + m.scaledMacros.calories, 0)
+              );
+              const dayCost = Math.round(
+                dayMeals.reduce((s, m) => s + m.scaledCost, 0)
+              );
+
+              return (
+                <div key={day} className="rounded-xl border bg-card p-3.5">
+                  <div className="mb-2.5 flex items-center justify-between border-b pb-2">
+                    <span className="font-bold text-primary">{day}</span>
+                    <span className="text-xs text-muted-foreground">
+                      <strong>{dayProtein}g P</strong> · {dayCalories} kcal ·{" "}
+                      {rupee(dayCost)}
+                    </span>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    {dayMeals.length === 0 ? (
+                      <div className="text-xs text-muted-foreground">
+                        No active meals configured for {day}.
+                      </div>
+                    ) : (
+                      dayMeals.map((m) => (
+                        <div
+                          key={`${m.day}-${m.meal}`}
+                          className="rounded-xl border bg-muted/25 p-2.5 text-xs"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <div className="font-bold text-foreground">
+                                {m.mealLabel}:{" "}
+                                <span className="text-primary">{m.title}</span>
+                              </div>
+                              <div className="mt-0.5 text-[11px] text-muted-foreground">
+                                P: {m.scaledMacros.protein}g · C:{" "}
+                                {m.scaledMacros.carbs}g · Fib:{" "}
+                                {m.scaledMacros.fiber}g · F:{" "}
+                                {m.scaledMacros.fat}g ·{" "}
+                                <strong>{m.scaledMacros.calories} kcal</strong> ·{" "}
+                                Food: {rupee(m.scaledCost)}
+                              </div>
+                            </div>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={busy}
+                              onClick={() => setEditingMeal(m)}
+                            >
+                              <Edit3 className="h-3 w-3" /> Edit
+                            </Button>
+                          </div>
+
+                          <div className="mt-1.5 text-[11px] text-foreground/85">
+                            {m.ingredients
+                              .map(
+                                (i) =>
+                                  `${i.name} (${formatIngredientQty(i.scaledQty, i.unit)})`
+                              )
+                              .join(", ")}
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="flex justify-end pt-1">
+            <Button variant="outline" onClick={onClose}>
+              Close
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {editingMeal && (
+        <EditClientMealModal
+          data={data}
+          clientName={client.name}
+          meal={editingMeal}
+          busy={busy}
+          onClose={() => setEditingMeal(null)}
+          onSave={handleSaveMeal}
+        />
+      )}
+    </>
+  );
+}
+
+function EditClientMealModal({
+  data,
+  clientName,
+  meal,
+  busy,
+  onClose,
+  onSave,
+}: {
+  data: TfbData;
+  clientName: string;
+  meal: ScaledMeal;
+  busy: boolean;
+  onClose: () => void;
+  onSave: (updated: ScaledMeal) => void;
+}) {
+  const [title, setTitle] = useState(meal.title);
+  const [macros, setMacros] = useState({ ...meal.scaledMacros });
+  const [ingredients, setIngredients] = useState<ScaledIngredient[]>(() =>
+    meal.ingredients.map((i) => ({ ...i }))
+  );
+  const [scaledCost, setScaledCost] = useState<number>(meal.scaledCost);
+
+  function sumCost(list: ScaledIngredient[]) {
+    return (
+      Math.round(list.reduce((s, i) => s + (Number(i.scaledCost) || 0), 0) * 100) /
+      100
+    );
+  }
+
+  function updateIngQty(idx: number, nextQty: number) {
+    setIngredients((prev) => {
+      const target = prev[idx];
+      if (!target) return prev;
+      const oldQty = target.scaledQty;
+      const delta = nextQty - oldQty;
+
+      const next = prev.map((ing, i) => {
+        if (i !== idx) return ing;
+        const effectiveQty = ing.unit === "included" ? 1 : Math.max(0, nextQty);
+        const nextCost =
+          ing.unit === "included"
+            ? ing.scaledCost
+            : Math.round(effectiveQty * ing.unitCost * 100) / 100;
+        return {
+          ...ing,
+          scaledQty: effectiveQty,
+          scaledCost: nextCost,
+          isScaled: effectiveQty !== ing.qty,
+        };
+      });
+
+      setScaledCost(sumCost(next));
+      if (target.unit !== "included" && Math.abs(delta) > 0) {
+        setMacros((m) => ({
+          protein: Math.max(
+            0,
+            Math.round((m.protein + delta * (target.proteinPerUnit || 0)) * 10) /
+              10
+          ),
+          carbs: Math.max(
+            0,
+            Math.round((m.carbs + delta * (target.carbsPerUnit || 0)) * 10) / 10
+          ),
+          fiber: Math.max(
+            0,
+            Math.round((m.fiber + delta * (target.fiberPerUnit || 0)) * 10) / 10
+          ),
+          fat: Math.max(
+            0,
+            Math.round((m.fat + delta * (target.fatPerUnit || 0)) * 10) / 10
+          ),
+          calories: Math.max(
+            0,
+            Math.round(m.calories + delta * (target.caloriesPerUnit || 0))
+          ),
+        }));
+      }
+      return next;
+    });
+  }
+
+  function updateIngPatch(idx: number, patch: Partial<ScaledIngredient>) {
+    setIngredients((prev) => {
+      const next = prev.map((ing, i) => (i === idx ? { ...ing, ...patch } : ing));
+      setScaledCost(sumCost(next));
+      return next;
+    });
+  }
+
+  function addIngredientRow() {
+    const newIng: ScaledIngredient = {
+      id: `${meal.day.toLowerCase().slice(0, 3)}-${meal.meal}-client-${Date.now()}`,
+      name: "Custom Item",
+      qty: 50,
+      scaledQty: 50,
+      unit: "g",
+      unitCost: 0.4,
+      costLabel: "₹40/100g",
+      baseCost: 20,
+      scaledCost: 20,
+      macroRole: "fixed",
+      proteinPerUnit: 0,
+      carbsPerUnit: 0,
+      fiberPerUnit: 0,
+      fatPerUnit: 0,
+      caloriesPerUnit: 0,
+      isScaled: false,
+    };
+    setIngredients((prev) => {
+      const next = [...prev, newIng];
+      setScaledCost(sumCost(next));
+      return next;
+    });
+  }
+
+  function removeIngredientRow(idx: number) {
+    setIngredients((prev) => {
+      if (prev.length <= 1) return prev;
+      const next = prev.filter((_, i) => i !== idx);
+      setScaledCost(sumCost(next));
+      return next;
+    });
+  }
+
+  function resetFromMasterBaseline(sourceDayMealKey: string) {
+    const [d, mType] = sourceDayMealKey.split(":");
+    const found = data.masterMenu.find(
+      (mm) => mm.day === d && mm.meal === mType
+    );
+    if (!found) return;
+    setTitle(found.title);
+    setMacros({ ...found.macros });
+    setScaledCost(found.baseCost);
+    setIngredients(
+      found.ingredients.map((i) => ({
+        ...i,
+        scaledQty: i.qty,
+        scaledCost: i.baseCost,
+        isScaled: false,
+      }))
+    );
+  }
+
+  function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!title.trim()) {
+      toast.error("Dish Title is required.");
+      return;
+    }
+    onSave({
+      ...meal,
+      title: title.trim(),
+      scaledCost,
+      scaledMacros: macros,
+      ingredients,
+    });
+  }
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`Edit Client Meal: ${clientName} · ${meal.day} ${meal.mealLabel}`}
+      subtitle="Customize dish, ingredient quantities, costs, or swap from Master Menu"
+      maxWidth="max-w-4xl"
+    >
+      <form onSubmit={submit} className="space-y-4 text-sm">
+        <div className="grid gap-3 sm:grid-cols-3">
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Dish Title *
+            </label>
+            <input
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              required
+              className="mt-1 w-full rounded-xl border px-3 py-1.5 font-semibold"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Food Cost (₹)
+            </label>
+            <input
+              type="number"
+              step="0.01"
+              value={scaledCost}
+              onChange={(e) => setScaledCost(Number(e.target.value) || 0)}
+              className="mt-1 w-full rounded-xl border px-3 py-1.5 font-bold text-primary"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Copy / Reset from Master Menu
+            </label>
+            <select
+              defaultValue=""
+              onChange={(e) => {
+                if (e.target.value) resetFromMasterBaseline(e.target.value);
+              }}
+              className="mt-1 w-full rounded-xl border bg-card px-2.5 py-1.5 text-xs"
+            >
+              <option value="">Keep current dish</option>
+              {data.masterMenu.map((mm) => (
+                <option key={`${mm.day}:${mm.meal}`} value={`${mm.day}:${mm.meal}`}>
+                  {mm.day} · {mm.mealLabel}: {mm.title}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="rounded-xl border bg-muted/25 p-3">
+          <div className="mb-2 text-xs font-bold uppercase text-muted-foreground">
+            Meal Macros
+          </div>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+            {(
+              [
+                ["protein", "Protein (g)"],
+                ["carbs", "Carbs (g)"],
+                ["fiber", "Fibre (g)"],
+                ["fat", "Fat (g)"],
+                ["calories", "Calories (kcal)"],
+              ] as const
+            ).map(([key, label]) => (
+              <div key={key}>
+                <label className="text-[11px] text-muted-foreground">
+                  {label}
+                </label>
+                <input
+                  type="number"
+                  step="0.1"
+                  value={macros[key]}
+                  onChange={(e) =>
+                    setMacros((prev) => ({
+                      ...prev,
+                      [key]: Number(e.target.value) || 0,
+                    }))
+                  }
+                  className="mt-1 w-full rounded-lg border bg-card px-2.5 py-1 text-xs font-bold"
+                />
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold uppercase text-muted-foreground">
+              Client Dish Ingredients &amp; Portions
+            </span>
+            <Button
+              size="sm"
+              variant="outline"
+              type="button"
+              onClick={addIngredientRow}
+            >
+              <Plus className="h-3.5 w-3.5" /> Add Ingredient
+            </Button>
+          </div>
+
+          <div className="max-h-64 space-y-2 overflow-auto pr-1">
+            {ingredients.map((ing, idx) => (
+              <div
+                key={ing.id}
+                className="grid items-end gap-2 rounded-xl border bg-card p-2.5 text-xs sm:grid-cols-12"
+              >
+                <div className="sm:col-span-3">
+                  <label className="text-[10px] text-muted-foreground">Name</label>
+                  <input
+                    value={ing.name}
+                    onChange={(e) =>
+                      updateIngPatch(idx, { name: e.target.value })
+                    }
+                    className="mt-0.5 w-full rounded-lg border px-2 py-1 font-medium"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="text-[10px] text-muted-foreground">
+                    Qty ({ing.unit})
+                  </label>
+                  <input
+                    type="number"
+                    step="1"
+                    disabled={ing.unit === "included"}
+                    value={ing.scaledQty}
+                    onChange={(e) =>
+                      updateIngQty(idx, Number(e.target.value) || 0)
+                    }
+                    className="mt-0.5 w-full rounded-lg border px-2 py-1 font-bold text-primary disabled:opacity-40"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="text-[10px] text-muted-foreground">Unit</label>
+                  <select
+                    value={ing.unit}
+                    onChange={(e) =>
+                      updateIngPatch(idx, {
+                        unit: e.target.value as IngredientUnit,
+                      })
+                    }
+                    className="mt-0.5 w-full rounded-lg border bg-card px-1.5 py-1"
+                  >
+                    <option value="g">g</option>
+                    <option value="pcs">pcs</option>
+                    <option value="included">included</option>
+                  </select>
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="text-[10px] text-muted-foreground">
+                    Cost (₹)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    value={ing.scaledCost}
+                    onChange={(e) =>
+                      updateIngPatch(idx, {
+                        scaledCost: Number(e.target.value) || 0,
+                      })
+                    }
+                    className="mt-0.5 w-full rounded-lg border px-2 py-1 font-semibold"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="text-[10px] text-muted-foreground">Role</label>
+                  <select
+                    value={ing.macroRole}
+                    onChange={(e) =>
+                      updateIngPatch(idx, {
+                        macroRole: e.target.value as MacroRole,
+                      })
+                    }
+                    className="mt-0.5 w-full rounded-lg border bg-card px-1.5 py-1"
+                  >
+                    <option value="protein">protein</option>
+                    <option value="carb">carb</option>
+                    <option value="fixed">fixed</option>
+                  </select>
+                </div>
+                <div className="flex justify-end sm:col-span-1">
+                  <button
+                    type="button"
+                    disabled={ingredients.length <= 1}
+                    onClick={() => removeIngredientRow(idx)}
+                    className="rounded-lg border p-1.5 text-rose-600 hover:bg-rose-50 disabled:opacity-30"
+                    title="Remove ingredient"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex justify-end gap-2 pt-2">
+          <Button type="button" variant="outline" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={busy}>
+            Save Client Meal
+          </Button>
+        </div>
+      </form>
     </Modal>
   );
 }

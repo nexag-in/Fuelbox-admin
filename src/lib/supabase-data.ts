@@ -2242,3 +2242,27 @@ export async function deleteEnquiry(enquiry: EnquiryRecord) {
     `${enquiry.name} (${enquiry.phone} · ${enquiry.plan_type}, ₹${enquiry.final_total_price}) deleted`
   );
 }
+
+
+export async function updateClientSubscriptionMenu(params: {
+  client: ClientRecord;
+  sub: SubscriptionRecord;
+  scaledMenu: ScaledMeal[];
+}) {
+  const { client, sub, scaledMenu } = params;
+  const { error } = await supabase
+    .from("subscriptions")
+    .update({ scaled_menu: scaledMenu })
+    .eq("id", sub.id);
+  if (error) throw error;
+
+  await logAudit(
+    client.id,
+    client.code,
+    "Sales/Admin",
+    "Edited Client Menu",
+    "subscription",
+    sub.id,
+    `Updated ${scaledMenu.length} meal items in client menu (${client.name})`
+  );
+}
