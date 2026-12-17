@@ -6,6 +6,7 @@ import {
   ArrowUpCircle,
   Check,
   CreditCard,
+  Edit3,
   RotateCcw,
   Search,
   UserCheck,
@@ -31,6 +32,7 @@ import {
   ddmmyyyy,
   todayISO,
   type MealName,
+  type MealSlot,
   type MealType,
   type PlanDay,
   type Schedule,
@@ -40,6 +42,7 @@ import {
   recordBalancePayment,
   toggleClientStatus,
   unmarkMealStatus,
+  updateClientPlanAndPayment,
   upgradeOrRenewSubscription,
   type ClientRecord,
   type PaymentRecord,
@@ -70,6 +73,9 @@ export function ClientListAndProfile({
     client: ClientRecord;
     payment: PaymentRecord;
   } | null>(null);
+  const [editClientTarget, setEditClientTarget] = useState<ClientRecord | null>(
+    null
+  );
 
   const selectedClient = data.clients.find((c) => c.id === selectedClientId);
 
@@ -90,23 +96,22 @@ export function ClientListAndProfile({
     });
   }, [data.clients, statusFilter, search]);
 
-  if (selectedClient) {
-    return (
-      <ClientProfileView
-        data={data}
-        client={selectedClient}
-        onBack={() => onSelectClient(null)}
-        onOpenUpgrade={(sub, mode) =>
-          setUpgradeSub({ client: selectedClient, sub, mode })
-        }
-        onOpenPay={(payment) => setPayModal({ client: selectedClient, payment })}
-      />
-    );
-  }
-
   return (
     <div className="space-y-4">
-      <Card className="p-4">
+      {selectedClient ? (
+        <ClientProfileView
+          data={data}
+          client={selectedClient}
+          onBack={() => onSelectClient(null)}
+          onOpenUpgrade={(sub, mode) =>
+            setUpgradeSub({ client: selectedClient, sub, mode })
+          }
+          onOpenPay={(payment) => setPayModal({ client: selectedClient, payment })}
+          onOpenEdit={() => setEditClientTarget(selectedClient)}
+        />
+      ) : (
+        <>
+          <Card className="p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex gap-1.5">
             {(
@@ -256,6 +261,13 @@ export function ClientListAndProfile({
                           >
                             26-Box Profile
                           </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => setEditClientTarget(client)}
+                          >
+                            <Edit3 className="h-3.5 w-3.5" /> Edit
+                          </Button>
                           {pendingPay && (
                             <Button
                               size="sm"
@@ -297,6 +309,8 @@ export function ClientListAndProfile({
           </table>
         </div>
       </Card>
+        </>
+      )}
 
       {upgradeSub && (
         <UpgradeOrRenewModal
@@ -316,6 +330,14 @@ export function ClientListAndProfile({
           onClose={() => setPayModal(null)}
         />
       )}
+
+      {editClientTarget && (
+        <EditClientPlanAndPaymentModal
+          data={data}
+          client={editClientTarget}
+          onClose={() => setEditClientTarget(null)}
+        />
+      )}
     </div>
   );
 }
@@ -326,6 +348,7 @@ export function ClientProfileView({
   onBack,
   onOpenUpgrade,
   onOpenPay,
+  onOpenEdit,
 }: {
   data: TfbData;
   client: ClientRecord;
@@ -335,6 +358,7 @@ export function ClientProfileView({
     mode: "convert" | "renew" | "upgrade"
   ) => void;
   onOpenPay: (payment: PaymentRecord) => void;
+  onOpenEdit: () => void;
 }) {
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
@@ -451,6 +475,9 @@ export function ClientProfileView({
           <ArrowLeft className="h-3.5 w-3.5" /> Back to Clients
         </Button>
         <div className="flex flex-wrap gap-2">
+          <Button size="sm" variant="outline" onClick={onOpenEdit}>
+            <Edit3 className="h-3.5 w-3.5" /> Edit Plan &amp; Amount
+          </Button>
           {pendingPay && (
             <Button
               size="sm"
@@ -1056,6 +1083,480 @@ function RecordBalanceModal({
           </Button>
           <Button onClick={submit} disabled={busy}>
             Save & Allocate
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+
+function EditClientPlanAndPaymentModal({
+  data,
+  client,
+  onClose,
+}: {
+  data: TfbData;
+  client: ClientRecord;
+  onClose: () => void;
+}) {
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState(false);
+
+  const clientSubs = data.subscriptions.filter((s) => s.client_id === client.id);
+  const activeSub = clientSubs.find((s) => s.status === "active") ?? clientSubs[0];
+  const clientPays = data.payments.filter(
+    (p) => p.client_id === client.id && p.status === "active"
+  );
+  const activePay =
+    (activeSub
+      ? clientPays.find((p) => p.subscription_id === activeSub.id)
+      : undefined) ?? clientPays[0];
+
+  const activeAllocs = activePay
+    ? data.paymentAllocations.filter(
+        (a) => a.payment_id === activePay.id && a.active
+      )
+    : [];
+
+  const [name, setName] = useState(client.name);
+  const [phone, setPhone] = useState(client.phone);
+  const [address, setAddress] = useState(client.address || "");
+  const [goal, setGoal] = useState(client.goal);
+  const [leadSource, setLeadSource] = useState(client.lead_source);
+  const [leadSourceDetail, setLeadSourceDetail] = useState(
+    client.lead_source_detail || ""
+  );
+
+  const [meals, setMeals] = useState<MealSlot[]>(activeSub?.meals ?? []);
+  const [schedule, setSchedule] = useState<Schedule>(
+    activeSub?.schedule ?? "mon_to_sat"
+  );
+  const [startDate, setStartDate] = useState<string>(
+    activeSub?.start_date ?? todayISO()
+  );
+  const [durationDays, setDurationDays] = useState<number>(
+    activeSub?.duration_days ?? 26
+  );
+
+  const [productRate, setProductRate] = useState<number>(
+    activeSub?.product_rate ?? data.settings.productPerBox
+  );
+  const [deliveryRate, setDeliveryRate] = useState<number>(
+    activeSub?.delivery_rate ?? data.settings.deliveryPerBox
+  );
+  const [profitRate, setProfitRate] = useState<number>(
+    activeSub?.profit_rate ??
+      defaultProfitPerBox(Math.max(1, meals.length), data.settings)
+  );
+
+  const [totalAmount, setTotalAmount] = useState<number>(
+    activePay?.total_amount ?? activeSub?.package_amount ?? 0
+  );
+  const [paidAmount, setPaidAmount] = useState<number>(
+    activePay?.paid_amount ?? 0
+  );
+  const [method, setMethod] = useState<string>(activePay?.method ?? "UPI");
+  const [dueDate, setDueDate] = useState<string>(
+    activePay?.balance_due_date ?? addDays(todayISO(), 5)
+  );
+
+  const [customAllocation, setCustomAllocation] =
+    useState<CustomAllocationOverride | null>(() => {
+      if (activeAllocs.length === 0) return null;
+      return {
+        productAmount: activeAllocs.reduce((s, a) => s + a.product_amount, 0),
+        deliveryAmount: activeAllocs.reduce((s, a) => s + a.delivery_amount, 0),
+        profitAmount: activeAllocs.reduce((s, a) => s + a.profit_amount, 0),
+        foodOpenAmount: activeAllocs.reduce((s, a) => s + a.food_open_amount, 0),
+        foodReserveAmount: activeAllocs.reduce(
+          (s, a) => s + a.food_reserve_amount,
+          0
+        ),
+      };
+    });
+
+  const boxes = Math.max(1, durationDays) * Math.max(1, meals.length);
+  const balanceAmount = Math.max(0, totalAmount - paidAmount);
+
+  const autoSplit = useMemo(
+    () =>
+      calculatePaymentSplit({
+        amountPaid: paidAmount,
+        totalBoxes: boxes,
+        productRate,
+        deliveryRate,
+        profitRate,
+        foodOpenPct: data.settings.foodOpenPct,
+        foodReservePct: data.settings.foodReservePct,
+      }),
+    [
+      paidAmount,
+      boxes,
+      productRate,
+      deliveryRate,
+      profitRate,
+      data.settings.foodOpenPct,
+      data.settings.foodReservePct,
+    ]
+  );
+
+  function toggleMeal(slot: MealSlot) {
+    setMeals((prev) => {
+      const exists = prev.some((m) => m.meal === slot.meal);
+      if (exists) {
+        if (prev.length === 1) return prev;
+        return prev.filter((m) => m.meal !== slot.meal);
+      }
+      return [...prev, slot];
+    });
+    setCustomAllocation(null);
+  }
+
+  async function handleSave() {
+    if (!name.trim() || !phone.trim()) {
+      toast.error("Name and Phone are required.");
+      return;
+    }
+    if (
+      activePay &&
+      paidAmount > 0 &&
+      customAllocation &&
+      Math.abs(sumAllocation(customAllocation) - paidAmount) > 1
+    ) {
+      toast.error(
+        `Allocated total (${rupee(sumAllocation(customAllocation))}) must match Paid Amount (${rupee(paidAmount)}). Click "Split Remaining to Food" or reset.`
+      );
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const subLogs = activeSub
+        ? data.mealLogs.filter((l) => l.subscription_id === activeSub.id)
+        : [];
+      await updateClientPlanAndPayment({
+        client,
+        sub: activeSub,
+        payment: activePay,
+        logs: subLogs,
+        settings: data.settings,
+        name: name.trim(),
+        phone: phone.trim(),
+        address: address.trim(),
+        goal,
+        leadSource,
+        leadSourceDetail: leadSourceDetail.trim(),
+        meals,
+        schedule,
+        startDate,
+        durationDays,
+        totalAmount,
+        paidAmount,
+        method,
+        dueDate: balanceAmount > 0 ? dueDate : null,
+        productRate,
+        deliveryRate,
+        profitRate,
+        customAllocation,
+      });
+      await qc.invalidateQueries({ queryKey: ["tfb-data"] });
+      toast.success(`Updated ${name.trim()} & synced dashboard allocations!`);
+      onClose();
+    } catch (e: any) {
+      toast.error(e.message || "Failed to update client");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`Edit Client, Plan & Amount: ${client.name} (${client.code})`}
+      subtitle="Modify client details, subscription options, entered amounts & dashboard split anytime"
+      maxWidth="max-w-4xl"
+    >
+      <div className="space-y-4 text-sm">
+        <div className="grid gap-3 sm:grid-cols-3">
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Client Name *
+            </label>
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className="mt-1 w-full rounded-xl border px-3 py-1.5"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Phone *
+            </label>
+            <input
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              className="mt-1 w-full rounded-xl border px-3 py-1.5"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Delivery Address
+            </label>
+            <input
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+              className="mt-1 w-full rounded-xl border px-3 py-1.5"
+            />
+          </div>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-3">
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Goal
+            </label>
+            <select
+              value={goal}
+              onChange={(e) => setGoal(e.target.value)}
+              className="mt-1 w-full rounded-xl border bg-card px-2.5 py-1.5"
+            >
+              <option value="Weight Loss">Weight Loss</option>
+              <option value="Weight Gain">Weight Gain</option>
+              <option value="Healthy Meal">Healthy Meal</option>
+            </select>
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Lead Source
+            </label>
+            <input
+              value={leadSource}
+              onChange={(e) => setLeadSource(e.target.value)}
+              className="mt-1 w-full rounded-xl border px-3 py-1.5"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Gym / Referrer Detail
+            </label>
+            <input
+              value={leadSourceDetail}
+              onChange={(e) => setLeadSourceDetail(e.target.value)}
+              className="mt-1 w-full rounded-xl border px-3 py-1.5"
+            />
+          </div>
+        </div>
+
+        {activeSub && (
+          <div className="space-y-3 rounded-xl border bg-muted/20 p-3">
+            <div className="text-xs font-bold uppercase text-primary">
+              Plan &amp; Meal Options
+            </div>
+            <div className="grid gap-3 sm:grid-cols-4">
+              <div>
+                <label className="text-xs text-muted-foreground">Start Date</label>
+                <input
+                  type="date"
+                  value={startDate}
+                  onChange={(e) => setStartDate(e.target.value)}
+                  className="mt-1 w-full rounded-xl border bg-card px-2.5 py-1.5 text-xs"
+                />
+              </div>
+              <div>
+                <label className="text-xs text-muted-foreground">
+                  Duration (Days)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={60}
+                  value={durationDays}
+                  onChange={(e) => {
+                    setDurationDays(Number(e.target.value) || 1);
+                    setCustomAllocation(null);
+                  }}
+                  className="mt-1 w-full rounded-xl border bg-card px-3 py-1.5 font-semibold"
+                />
+              </div>
+              <div>
+                <label className="text-xs text-muted-foreground">Schedule</label>
+                <select
+                  value={schedule}
+                  onChange={(e) => setSchedule(e.target.value as Schedule)}
+                  className="mt-1 w-full rounded-xl border bg-card px-2.5 py-1.5 text-xs"
+                >
+                  <option value="mon_to_fri">Mon–Fri</option>
+                  <option value="mon_to_sat">Mon–Sat</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-xs text-muted-foreground">Meals</label>
+                <div className="mt-1 flex flex-wrap gap-1.5">
+                  {(["Breakfast", "Lunch", "Dinner"] as const).map((mealName) => {
+                    const slot = meals.find((m) => m.meal === mealName) ?? {
+                      meal: mealName,
+                      time:
+                        mealName === "Breakfast"
+                          ? "07:30 AM"
+                          : mealName === "Lunch"
+                            ? "12:30 PM"
+                            : "07:30 PM",
+                    };
+                    const active = meals.some((m) => m.meal === mealName);
+                    return (
+                      <button
+                        key={mealName}
+                        type="button"
+                        onClick={() => toggleMeal(slot)}
+                        className={`rounded-lg border px-2 py-1 text-xs font-semibold ${
+                          active
+                            ? "border-primary bg-primary text-primary-foreground"
+                            : "bg-card text-muted-foreground"
+                        }`}
+                      >
+                        {mealName}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div>
+                <label className="text-[11px] text-muted-foreground">
+                  Product / Box Rate (₹)
+                </label>
+                <input
+                  type="number"
+                  value={productRate}
+                  onChange={(e) => {
+                    setProductRate(Number(e.target.value) || 0);
+                    setCustomAllocation(null);
+                  }}
+                  className="mt-1 w-full rounded-lg border bg-card px-2.5 py-1 text-xs font-semibold"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] text-muted-foreground">
+                  Delivery / Box Rate (₹)
+                </label>
+                <input
+                  type="number"
+                  value={deliveryRate}
+                  onChange={(e) => {
+                    setDeliveryRate(Number(e.target.value) || 0);
+                    setCustomAllocation(null);
+                  }}
+                  className="mt-1 w-full rounded-lg border bg-card px-2.5 py-1 text-xs font-semibold"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] text-muted-foreground">
+                  Profit / Box Rate (₹)
+                </label>
+                <input
+                  type="number"
+                  value={profitRate}
+                  onChange={(e) => {
+                    setProfitRate(Number(e.target.value) || 0);
+                    setCustomAllocation(null);
+                  }}
+                  className="mt-1 w-full rounded-lg border bg-card px-2.5 py-1 text-xs font-semibold"
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {activePay && (
+          <>
+            <div className="grid gap-3 sm:grid-cols-4">
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground">
+                  Total Amount (₹)
+                </label>
+                <input
+                  type="number"
+                  value={totalAmount}
+                  onChange={(e) => setTotalAmount(Number(e.target.value) || 0)}
+                  className="mt-1 w-full rounded-xl border px-3 py-2 font-semibold"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground">
+                  Paid Amount (₹)
+                </label>
+                <input
+                  type="number"
+                  value={paidAmount}
+                  onChange={(e) => {
+                    setPaidAmount(Number(e.target.value) || 0);
+                    setCustomAllocation(null);
+                  }}
+                  className="mt-1 w-full rounded-xl border px-3 py-2 font-semibold text-emerald-700"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground">
+                  Balance (₹)
+                </label>
+                <div className="mt-1 rounded-xl border bg-muted/50 px-3 py-2 font-bold text-amber-700">
+                  {rupee(balanceAmount)}
+                </div>
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground">
+                  Method
+                </label>
+                <select
+                  value={method}
+                  onChange={(e) => setMethod(e.target.value)}
+                  className="mt-1 w-full rounded-xl border bg-card px-2.5 py-2 text-sm"
+                >
+                  {PAYMENT_METHODS.map((pm) => (
+                    <option key={pm} value={pm}>
+                      {pm}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {balanceAmount > 0 && (
+              <div className="w-48">
+                <label className="text-xs font-semibold text-muted-foreground">
+                  Balance Due Date
+                </label>
+                <input
+                  type="date"
+                  value={dueDate}
+                  onChange={(e) => setDueDate(e.target.value)}
+                  className="mt-1 w-full rounded-xl border px-3 py-1.5 text-xs"
+                />
+              </div>
+            )}
+
+            <EditableAllocationPreview
+              boxes={boxes}
+              targetAmount={paidAmount}
+              autoSplit={autoSplit}
+              foodOpenPct={data.settings.foodOpenPct}
+              foodReservePct={data.settings.foodReservePct}
+              value={customAllocation}
+              onChange={setCustomAllocation}
+            />
+          </>
+        )}
+
+        <div className="flex justify-end gap-2 pt-2">
+          <Button variant="outline" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button onClick={handleSave} disabled={busy}>
+            Save Changes &amp; Update Dashboards
           </Button>
         </div>
       </div>

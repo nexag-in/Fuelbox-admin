@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ArrowRightCircle, Calendar, Filter, Search } from "lucide-react";
+import { ArrowRightCircle, Calendar, Edit3, Filter, RefreshCw, Search } from "lucide-react";
 import {
   calculatePaymentSplit,
   defaultProfitPerBox,
@@ -13,17 +13,28 @@ import {
   EditableAllocationPreview,
   sumAllocation,
 } from "@/components/shared/EditableAllocationPreview";
-import { forecastKeyRawMaterials } from "@/lib/scaling";
+import { MEAL_LABEL_MAP, type MealType } from "@/lib/master-menu";
+import {
+  ACTIVITY_OPTIONS,
+  buildScaledSixDayMenu,
+  calculateScaledPricing,
+  forecastKeyRawMaterials,
+  type ActivityLevel,
+  type DietPreference,
+  type Goal,
+} from "@/lib/scaling";
 import {
   addDays,
   computeEndDate,
   ddmmyyyy,
+  DEFAULT_MEAL_SLOTS,
   todayISO,
   type MealSlot,
   type Schedule,
 } from "@/lib/schedule";
 import {
   convertEnquiryToClient,
+  updateEnquiry,
   type EnquiryRecord,
   type TfbData,
 } from "@/lib/supabase-data";
@@ -43,6 +54,9 @@ export function EnquiryListAndConversion({
   const [customTo, setCustomTo] = useState(todayISO());
   const [search, setSearch] = useState("");
   const [selectedEnquiry, setSelectedEnquiry] = useState<EnquiryRecord | null>(
+    null
+  );
+  const [editingEnquiry, setEditingEnquiry] = useState<EnquiryRecord | null>(
     null
   );
 
@@ -227,18 +241,27 @@ export function EnquiryListAndConversion({
                       )}
                     </td>
                     <td className="p-3 text-right">
-                      {enq.status !== "converted" ? (
+                      <div className="flex flex-wrap items-center justify-end gap-1.5">
                         <Button
                           size="sm"
-                          onClick={() => setSelectedEnquiry(enq)}
+                          variant="outline"
+                          onClick={() => setEditingEnquiry(enq)}
                         >
-                          <ArrowRightCircle className="h-3.5 w-3.5" /> Convert / Upgrade
+                          <Edit3 className="h-3.5 w-3.5" /> Edit
                         </Button>
-                      ) : (
-                        <span className="text-xs text-muted-foreground">
-                          Active Client
-                        </span>
-                      )}
+                        {enq.status !== "converted" ? (
+                          <Button
+                            size="sm"
+                            onClick={() => setSelectedEnquiry(enq)}
+                          >
+                            <ArrowRightCircle className="h-3.5 w-3.5" /> Convert / Upgrade
+                          </Button>
+                        ) : (
+                          <span className="px-1 text-xs text-muted-foreground">
+                            Active Client
+                          </span>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -257,6 +280,14 @@ export function EnquiryListAndConversion({
             setSelectedEnquiry(null);
             onConverted?.(cid);
           }}
+        />
+      )}
+
+      {editingEnquiry && (
+        <EditEnquiryModal
+          enquiry={editingEnquiry}
+          data={data}
+          onClose={() => setEditingEnquiry(null)}
         />
       )}
     </div>
@@ -600,6 +631,637 @@ function ConvertEnquiryModal({
           </Button>
           <Button onClick={handleConfirm} disabled={busy}>
             Activate Client & Split Funds
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+
+const ENQ_LEAD_SOURCES = [
+  "Direct TFB Website",
+  "Instagram",
+  "Poster",
+  "Gym",
+  "Reference",
+] as const;
+
+function EditEnquiryModal({
+  enquiry,
+  data,
+  onClose,
+}: {
+  enquiry: EnquiryRecord;
+  data: TfbData;
+  onClose: () => void;
+}) {
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState(false);
+
+  const [name, setName] = useState(enquiry.name);
+  const [phone, setPhone] = useState(enquiry.phone);
+  const [address, setAddress] = useState(enquiry.address || "");
+  const [heightCm, setHeightCm] = useState<number>(enquiry.height_cm ?? 170);
+  const [weightKg, setWeightKg] = useState<number>(enquiry.weight_kg ?? 70);
+  const [goal, setGoal] = useState<Goal>((enquiry.goal as Goal) || "Weight Loss");
+  const [activity, setActivity] = useState<ActivityLevel>(
+    (enquiry.activity as ActivityLevel) || ACTIVITY_OPTIONS[2].value
+  );
+  const [leadSource, setLeadSource] = useState<string>(enquiry.lead_source);
+  const [leadSourceDetail, setLeadSourceDetail] = useState<string>(
+    enquiry.lead_source_detail || ""
+  );
+  const [dietPreference, setDietPreference] = useState<DietPreference>(
+    (enquiry.custom_meal_targets?.dietPreference as DietPreference) || "Non-Veg"
+  );
+
+  const [protein, setProtein] = useState<number>(enquiry.target_protein);
+  const [carbs, setCarbs] = useState<number>(enquiry.target_carbs);
+  const [fat, setFat] = useState<number>(enquiry.target_fat);
+  const [fiber, setFiber] = useState<number>(enquiry.target_fiber);
+  const [calories, setCalories] = useState<number>(enquiry.target_calories);
+  const [splitMode, setSplitMode] = useState<string>(enquiry.split_mode || "equal_33");
+
+  const [planType, setPlanType] = useState<"trial" | "package">(enquiry.plan_type);
+  const [durationDays, setDurationDays] = useState<number>(enquiry.duration_days);
+  const [schedule, setSchedule] = useState<Schedule>(enquiry.schedule);
+  const [selectedMeals, setSelectedMeals] = useState<MealType[]>(
+    enquiry.meals.length > 0
+      ? enquiry.meals.map((m) => m.meal.toLowerCase() as MealType)
+      : ["breakfast", "lunch", "dinner"]
+  );
+  const [mealTimes, setMealTimes] = useState<Record<MealType, string>>({
+    breakfast:
+      enquiry.meals.find((m) => m.meal === "Breakfast")?.time ||
+      DEFAULT_MEAL_SLOTS.Breakfast,
+    lunch:
+      enquiry.meals.find((m) => m.meal === "Lunch")?.time ||
+      DEFAULT_MEAL_SLOTS.Lunch,
+    dinner:
+      enquiry.meals.find((m) => m.meal === "Dinner")?.time ||
+      DEFAULT_MEAL_SLOTS.Dinner,
+  });
+
+  const [avgFoodPerBox, setAvgFoodPerBox] = useState<number>(enquiry.avg_food_per_box);
+  const [productPerBox, setProductPerBox] = useState<number>(
+    enquiry.product_cost_per_box
+  );
+  const [profitPerBox, setProfitPerBox] = useState<number>(enquiry.profit_per_box);
+  const [deliveryPerBox, setDeliveryPerBox] = useState<number>(
+    enquiry.delivery_cost_per_box
+  );
+  const [discountType, setDiscountType] = useState<"none" | "percent" | "flat">(
+    enquiry.discount_type
+  );
+  const [discountValue, setDiscountValue] = useState<number>(enquiry.discount_value);
+  const [finalTotalPrice, setFinalTotalPrice] = useState<number>(
+    enquiry.final_total_price
+  );
+  const [scaledMenu, setScaledMenu] = useState(enquiry.scaled_menu);
+  const [customAllocation, setCustomAllocation] =
+    useState<CustomAllocationOverride | null>(
+      enquiry.custom_meal_targets?.customAllocation ?? null
+    );
+
+  const boxes = Math.max(1, durationDays) * Math.max(1, selectedMeals.length);
+
+  const autoSplit = useMemo(
+    () =>
+      calculatePaymentSplit({
+        amountPaid: finalTotalPrice,
+        totalBoxes: boxes,
+        productRate: productPerBox,
+        deliveryRate: deliveryPerBox,
+        profitRate: profitPerBox,
+        foodOpenPct: data.settings.foodOpenPct,
+        foodReservePct: data.settings.foodReservePct,
+      }),
+    [
+      finalTotalPrice,
+      boxes,
+      productPerBox,
+      deliveryPerBox,
+      profitPerBox,
+      data.settings.foodOpenPct,
+      data.settings.foodReservePct,
+    ]
+  );
+
+  function toggleMeal(meal: MealType) {
+    setSelectedMeals((prev) => {
+      if (prev.includes(meal)) {
+        if (prev.length === 1) return prev;
+        return prev.filter((m) => m !== meal);
+      }
+      return (["breakfast", "lunch", "dinner"] as MealType[]).filter(
+        (m) => m === meal || prev.includes(m)
+      );
+    });
+  }
+
+  function handleRecalculateMenuAndPrice() {
+    const nextMenu = buildScaledSixDayMenu(
+      {
+        selectedMeals,
+        dailyTarget: { protein, carbs, fat, fiber, calories },
+        customize: splitMode === "custom",
+        goal,
+        dietPreference,
+        customTargets: enquiry.custom_meal_targets,
+      },
+      data.masterMenu
+    );
+    const nextPricing = calculateScaledPricing({
+      scaledMenu: nextMenu,
+      selectedMeals,
+      durationDays,
+      schedule,
+      productPerBox,
+      profitPerBox,
+      deliveryPerBox,
+      discountType,
+      discountValue,
+    });
+    setScaledMenu(nextMenu);
+    setAvgFoodPerBox(nextPricing.avgFoodPerBox);
+    setFinalTotalPrice(nextPricing.finalTotal);
+    setCustomAllocation(null);
+    toast.success("Re-scaled 6-day menu & recalculated quotation total.");
+  }
+
+  async function handleSave() {
+    if (!name.trim() || !phone.trim()) {
+      toast.error("Name and Phone Number are required.");
+      return;
+    }
+    if (
+      customAllocation &&
+      Math.abs(sumAllocation(customAllocation) - finalTotalPrice) > 1
+    ) {
+      toast.error(
+        `Allocated total (${rupee(sumAllocation(customAllocation))}) must match Final Price (${rupee(finalTotalPrice)}). Click "Split Remaining to Food" or reset.`
+      );
+      return;
+    }
+
+    const subtotal =
+      Math.round((avgFoodPerBox + productPerBox + profitPerBox + deliveryPerBox) * boxes * 100) /
+      100;
+    const discountAmount =
+      discountType === "percent"
+        ? Math.round(subtotal * (Math.min(100, Math.max(0, discountValue)) / 100) * 100) /
+          100
+        : discountType === "flat"
+          ? Math.min(subtotal, Math.max(0, discountValue))
+          : 0;
+
+    setBusy(true);
+    try {
+      await updateEnquiry({
+        enquiryId: enquiry.id,
+        name: name.trim(),
+        phone: phone.trim(),
+        address: address.trim(),
+        heightCm,
+        weightKg,
+        goal,
+        activity,
+        leadSource,
+        leadSourceDetail: leadSourceDetail.trim(),
+        targetProtein: protein,
+        targetCarbs: carbs,
+        targetFat: fat,
+        targetFiber: fiber,
+        targetCalories: calories,
+        splitMode,
+        customMealTargets: {
+          ...(enquiry.custom_meal_targets || {}),
+          dietPreference,
+          customAllocation,
+        },
+        planType,
+        durationDays,
+        schedule,
+        meals: selectedMeals.map((m) => ({
+          meal: MEAL_LABEL_MAP[m],
+          time: mealTimes[m],
+        })),
+        scaledMenu,
+        avgFoodPerBox,
+        productCostPerBox: productPerBox,
+        profitPerBox,
+        deliveryCostPerBox: deliveryPerBox,
+        discountType,
+        discountValue,
+        discountAmount,
+        finalTotalPrice,
+      });
+      await qc.invalidateQueries({ queryKey: ["tfb-data"] });
+      toast.success(`Updated enquiry for ${name.trim()}!`);
+      onClose();
+    } catch (e: any) {
+      toast.error(e.message || "Failed to update enquiry");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`Edit Enquiry: ${enquiry.name}`}
+      subtitle="Modify all lead details, nutrition targets, plan options, amounts & allocation preview"
+      maxWidth="max-w-4xl"
+    >
+      <div className="space-y-4 text-sm">
+        <div className="grid gap-3 sm:grid-cols-3">
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Customer Name *
+            </label>
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              className="mt-1 w-full rounded-xl border px-3 py-1.5"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Phone *
+            </label>
+            <input
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              className="mt-1 w-full rounded-xl border px-3 py-1.5"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Address
+            </label>
+            <input
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+              className="mt-1 w-full rounded-xl border px-3 py-1.5"
+            />
+          </div>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-5">
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Height (cm)
+            </label>
+            <input
+              type="number"
+              value={heightCm}
+              onChange={(e) => setHeightCm(Number(e.target.value) || 0)}
+              className="mt-1 w-full rounded-xl border px-3 py-1.5"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Weight (kg)
+            </label>
+            <input
+              type="number"
+              value={weightKg}
+              onChange={(e) => setWeightKg(Number(e.target.value) || 0)}
+              className="mt-1 w-full rounded-xl border px-3 py-1.5"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Goal
+            </label>
+            <select
+              value={goal}
+              onChange={(e) => setGoal(e.target.value as Goal)}
+              className="mt-1 w-full rounded-xl border bg-card px-2.5 py-1.5"
+            >
+              <option value="Weight Loss">Weight Loss</option>
+              <option value="Weight Gain">Weight Gain</option>
+              <option value="Healthy Meal">Healthy Meal</option>
+            </select>
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Diet Preference
+            </label>
+            <select
+              value={dietPreference}
+              onChange={(e) => setDietPreference(e.target.value as DietPreference)}
+              className="mt-1 w-full rounded-xl border bg-card px-2.5 py-1.5"
+            >
+              <option value="Non-Veg">Non-Veg</option>
+              <option value="Eggetarian">Eggetarian (Veg + Egg)</option>
+              <option value="Pure Veg">Pure Veg</option>
+            </select>
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Activity
+            </label>
+            <select
+              value={activity}
+              onChange={(e) => setActivity(e.target.value as ActivityLevel)}
+              className="mt-1 w-full rounded-xl border bg-card px-2.5 py-1.5"
+            >
+              {ACTIVITY_OPTIONS.map((a) => (
+                <option key={a.value} value={a.value}>
+                  {a.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-3">
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Lead Source
+            </label>
+            <select
+              value={leadSource}
+              onChange={(e) => setLeadSource(e.target.value)}
+              className="mt-1 w-full rounded-xl border bg-card px-2.5 py-1.5"
+            >
+              {ENQ_LEAD_SOURCES.map((ls) => (
+                <option key={ls} value={ls}>
+                  {ls}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Gym / Referrer Detail
+            </label>
+            <input
+              value={leadSourceDetail}
+              onChange={(e) => setLeadSourceDetail(e.target.value)}
+              className="mt-1 w-full rounded-xl border px-3 py-1.5"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Macro Split Mode
+            </label>
+            <select
+              value={splitMode}
+              onChange={(e) => setSplitMode(e.target.value)}
+              className="mt-1 w-full rounded-xl border bg-card px-2.5 py-1.5"
+            >
+              <option value="equal_33">33.33% Standard Split</option>
+              <option value="custom">Custom Per-Meal Target</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="rounded-xl border bg-muted/30 p-3">
+          <div className="mb-2 text-xs font-bold uppercase text-muted-foreground">
+            Daily Target Nutrition
+          </div>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+            {[
+              ["Protein (g)", protein, setProtein],
+              ["Carbs (g)", carbs, setCarbs],
+              ["Fat (g)", fat, setFat],
+              ["Fiber (g)", fiber, setFiber],
+              ["Calories", calories, setCalories],
+            ].map(([lbl, val, setter]) => (
+              <div key={lbl as string}>
+                <label className="text-[11px] text-muted-foreground">
+                  {lbl as string}
+                </label>
+                <input
+                  type="number"
+                  value={val as number}
+                  onChange={(e) =>
+                    (setter as React.Dispatch<React.SetStateAction<number>>)(
+                      Number(e.target.value) || 0
+                    )
+                  }
+                  className="mt-1 w-full rounded-lg border bg-card px-2.5 py-1 text-xs font-bold"
+                />
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-4">
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Plan Type
+            </label>
+            <select
+              value={planType}
+              onChange={(e) => {
+                const t = e.target.value as "trial" | "package";
+                setPlanType(t);
+                if (t === "trial") {
+                  setDurationDays(5);
+                  setSchedule("mon_to_fri");
+                } else {
+                  setDurationDays(26);
+                  setSchedule("mon_to_sat");
+                }
+              }}
+              className="mt-1 w-full rounded-xl border bg-card px-2.5 py-1.5"
+            >
+              <option value="trial">Trial Plan</option>
+              <option value="package">Package</option>
+            </select>
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Schedule
+            </label>
+            <select
+              value={schedule}
+              onChange={(e) => setSchedule(e.target.value as Schedule)}
+              className="mt-1 w-full rounded-xl border bg-card px-2.5 py-1.5"
+            >
+              <option value="mon_to_fri">Mon–Fri</option>
+              <option value="mon_to_sat">Mon–Sat</option>
+            </select>
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Duration (Days)
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={60}
+              value={durationDays}
+              onChange={(e) => setDurationDays(Number(e.target.value) || 1)}
+              className="mt-1 w-full rounded-xl border px-3 py-1.5 font-semibold"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Selected Meals &amp; Times
+            </label>
+            <div className="mt-1 flex flex-wrap gap-1.5">
+              {(["breakfast", "lunch", "dinner"] as MealType[]).map((m) => {
+                const active = selectedMeals.includes(m);
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => toggleMeal(m)}
+                    className={`rounded-lg border px-2 py-1 text-xs font-semibold ${
+                      active
+                        ? "border-primary bg-primary text-primary-foreground"
+                        : "bg-card text-muted-foreground"
+                    }`}
+                  >
+                    {MEAL_LABEL_MAP[m]}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        <div className="grid gap-2 sm:grid-cols-3">
+          {selectedMeals.map((m) => (
+            <div key={m}>
+              <label className="text-[11px] text-muted-foreground">
+                {MEAL_LABEL_MAP[m]} Delivery Time
+              </label>
+              <input
+                value={mealTimes[m]}
+                onChange={(e) =>
+                  setMealTimes((prev) => ({ ...prev, [m]: e.target.value }))
+                }
+                className="mt-1 w-full rounded-lg border px-2.5 py-1 text-xs"
+              />
+            </div>
+          ))}
+        </div>
+
+        <div className="rounded-xl border border-primary/20 bg-muted/20 p-3.5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-bold uppercase text-primary">
+              Pricing, Unit Costs &amp; Quoted Amount ({boxes} boxes)
+            </span>
+            <Button
+              size="sm"
+              variant="outline"
+              type="button"
+              onClick={handleRecalculateMenuAndPrice}
+            >
+              <RefreshCw className="h-3.5 w-3.5" /> Re-Scale Menu &amp; Recalculate Price
+            </Button>
+          </div>
+
+          <div className="grid gap-2 sm:grid-cols-6">
+            <div>
+              <label className="text-[11px] text-muted-foreground">
+                Avg Food/box
+              </label>
+              <input
+                type="number"
+                value={avgFoodPerBox}
+                onChange={(e) => setAvgFoodPerBox(Number(e.target.value) || 0)}
+                className="mt-1 w-full rounded-lg border bg-card px-2 py-1 text-xs font-bold"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] text-muted-foreground">
+                Box/box (₹)
+              </label>
+              <input
+                type="number"
+                value={productPerBox}
+                onChange={(e) => setProductPerBox(Number(e.target.value) || 0)}
+                className="mt-1 w-full rounded-lg border bg-card px-2 py-1 text-xs font-bold"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] text-muted-foreground">
+                Profit/box (₹)
+              </label>
+              <input
+                type="number"
+                value={profitPerBox}
+                onChange={(e) => setProfitPerBox(Number(e.target.value) || 0)}
+                className="mt-1 w-full rounded-lg border bg-card px-2 py-1 text-xs font-bold"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] text-muted-foreground">
+                Delivery/box
+              </label>
+              <input
+                type="number"
+                value={deliveryPerBox}
+                onChange={(e) => setDeliveryPerBox(Number(e.target.value) || 0)}
+                className="mt-1 w-full rounded-lg border bg-card px-2 py-1 text-xs font-bold"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] text-muted-foreground">
+                Discount
+              </label>
+              <div className="mt-1 flex gap-1">
+                <select
+                  value={discountType}
+                  onChange={(e) =>
+                    setDiscountType(e.target.value as "none" | "percent" | "flat")
+                  }
+                  className="w-20 rounded-lg border bg-card px-1.5 py-1 text-[11px]"
+                >
+                  <option value="none">None</option>
+                  <option value="percent">%</option>
+                  <option value="flat">₹</option>
+                </select>
+                <input
+                  type="number"
+                  disabled={discountType === "none"}
+                  value={discountValue}
+                  onChange={(e) => setDiscountValue(Number(e.target.value) || 0)}
+                  className="w-full rounded-lg border bg-card px-1.5 py-1 text-xs disabled:opacity-40"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="text-[11px] font-bold text-primary">
+                Final Price (₹)
+              </label>
+              <input
+                type="number"
+                value={finalTotalPrice}
+                onChange={(e) => {
+                  setFinalTotalPrice(Number(e.target.value) || 0);
+                  setCustomAllocation(null);
+                }}
+                className="mt-1 w-full rounded-lg border border-primary/40 bg-card px-2 py-1 text-xs font-bold text-primary"
+              />
+            </div>
+          </div>
+
+          <EditableAllocationPreview
+            boxes={boxes}
+            targetAmount={finalTotalPrice}
+            autoSplit={autoSplit}
+            foodOpenPct={data.settings.foodOpenPct}
+            foodReservePct={data.settings.foodReservePct}
+            value={customAllocation}
+            onChange={setCustomAllocation}
+          />
+        </div>
+
+        <div className="flex justify-end gap-2 pt-2">
+          <Button variant="outline" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button onClick={handleSave} disabled={busy}>
+            Save Enquiry Changes
           </Button>
         </div>
       </div>

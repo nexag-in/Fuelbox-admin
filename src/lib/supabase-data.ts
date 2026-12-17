@@ -16,7 +16,7 @@ import {
   type CustomAllocationOverride,
   type FinAccount,
 } from "./finance";
-import { MASTER_MENU, type MasterMeal, type MealType } from "./master-menu";
+import { MASTER_MENU, type DayOfWeek, type MasterMeal, type MealType } from "./master-menu";
 import type { ScaledMeal } from "./scaling";
 import {
   buildPlanDays,
@@ -1667,4 +1667,276 @@ function round2(n: number) {
 
 function round3(n: number) {
   return Math.round(n * 1000) / 1000;
+}
+
+export async function updateEnquiry(params: {
+  enquiryId: string;
+  name: string;
+  phone: string;
+  address: string;
+  heightCm: number | null;
+  weightKg: number | null;
+  goal: string;
+  activity: string;
+  leadSource: string;
+  leadSourceDetail: string;
+  targetProtein: number;
+  targetCarbs: number;
+  targetFat: number;
+  targetFiber: number;
+  targetCalories: number;
+  splitMode: string;
+  customMealTargets: Record<string, any>;
+  planType: "trial" | "package";
+  durationDays: number;
+  schedule: Schedule;
+  meals: MealSlot[];
+  scaledMenu: ScaledMeal[];
+  avgFoodPerBox: number;
+  productCostPerBox: number;
+  profitPerBox: number;
+  deliveryCostPerBox: number;
+  discountType: "none" | "percent" | "flat";
+  discountValue: number;
+  discountAmount: number;
+  finalTotalPrice: number;
+}) {
+  const { error } = await supabase
+    .from("enquiries")
+    .update({
+      name: params.name,
+      phone: params.phone,
+      address: params.address,
+      height_cm: params.heightCm,
+      weight_kg: params.weightKg,
+      goal: params.goal,
+      activity: params.activity,
+      lead_source: params.leadSource,
+      lead_source_detail: params.leadSourceDetail,
+      target_protein: params.targetProtein,
+      target_carbs: params.targetCarbs,
+      target_fat: params.targetFat,
+      target_fiber: params.targetFiber,
+      target_calories: params.targetCalories,
+      split_mode: params.splitMode,
+      custom_meal_targets: params.customMealTargets,
+      plan_type: params.planType,
+      duration_days: params.durationDays,
+      schedule: params.schedule,
+      meals: params.meals,
+      scaled_menu: params.scaledMenu,
+      avg_food_per_box: params.avgFoodPerBox,
+      product_cost_per_box: params.productCostPerBox,
+      profit_per_box: params.profitPerBox,
+      delivery_cost_per_box: params.deliveryCostPerBox,
+      discount_type: params.discountType,
+      discount_value: params.discountValue,
+      discount_amount: params.discountAmount,
+      final_total_price: params.finalTotalPrice,
+    })
+    .eq("id", params.enquiryId);
+  if (error) throw error;
+
+  await logAudit(
+    null,
+    null,
+    "Sales/Admin",
+    "Edited Enquiry & Amounts",
+    "enquiry",
+    params.enquiryId,
+    `${params.name} (${params.planType}, ${params.durationDays}d, ₹${params.finalTotalPrice})`
+  );
+}
+
+export async function updateClientPlanAndPayment(params: {
+  client: ClientRecord;
+  sub?: SubscriptionRecord;
+  payment?: PaymentRecord;
+  logs?: MealLogRecord[];
+  settings: AllocationSettings;
+  name: string;
+  phone: string;
+  address: string;
+  goal: string;
+  leadSource: string;
+  leadSourceDetail: string;
+  meals?: MealSlot[];
+  schedule?: Schedule;
+  startDate?: string;
+  durationDays?: number;
+  totalAmount?: number;
+  paidAmount?: number;
+  method?: string;
+  dueDate?: string | null;
+  productRate?: number;
+  deliveryRate?: number;
+  profitRate?: number;
+  customAllocation?: CustomAllocationOverride | null;
+}) {
+  const { client, sub, payment, settings } = params;
+
+  const { error: cErr } = await supabase
+    .from("clients")
+    .update({
+      name: params.name,
+      phone: params.phone,
+      address: params.address,
+      goal: params.goal,
+      lead_source: params.leadSource,
+      lead_source_detail: params.leadSourceDetail,
+    })
+    .eq("id", client.id);
+  if (cErr) throw cErr;
+
+  const effectiveMeals = params.meals ?? sub?.meals ?? [];
+  const effectiveSchedule = params.schedule ?? sub?.schedule ?? "mon_to_sat";
+  const effectiveStart = params.startDate ?? sub?.start_date ?? todayISO();
+  const effectiveDuration = params.durationDays ?? sub?.duration_days ?? 26;
+  const effectiveProductRate =
+    params.productRate ?? sub?.product_rate ?? settings.productPerBox;
+  const effectiveDeliveryRate =
+    params.deliveryRate ?? sub?.delivery_rate ?? settings.deliveryPerBox;
+  const effectiveProfitRate =
+    params.profitRate ??
+    sub?.profit_rate ??
+    defaultProfitPerBox(Math.max(1, effectiveMeals.length), settings);
+
+  if (sub) {
+    const newBaseEnd = computeEndDate(
+      effectiveStart,
+      effectiveDuration,
+      effectiveSchedule
+    );
+    const newEnd = endWithCarry(newBaseEnd, params.logs ?? []);
+    const { error: sErr } = await supabase
+      .from("subscriptions")
+      .update({
+        goal: params.goal,
+        meals: effectiveMeals,
+        schedule: effectiveSchedule,
+        start_date: effectiveStart,
+        duration_days: effectiveDuration,
+        base_end_date: newBaseEnd,
+        end_date: newEnd,
+        package_amount: params.totalAmount ?? sub.package_amount,
+        product_rate: effectiveProductRate,
+        delivery_rate: effectiveDeliveryRate,
+        profit_rate: effectiveProfitRate,
+      })
+      .eq("id", sub.id);
+    if (sErr) throw sErr;
+  }
+
+  if (
+    payment &&
+    params.totalAmount !== undefined &&
+    params.paidAmount !== undefined
+  ) {
+    const totalAmount = Math.max(0, round2(params.totalAmount));
+    const paidAmount = Math.max(0, round2(params.paidAmount));
+    const balance = Math.max(0, round2(totalAmount - paidAmount));
+
+    const { error: pErr } = await supabase
+      .from("payments")
+      .update({
+        total_amount: totalAmount,
+        paid_amount: paidAmount,
+        balance_amount: balance,
+        balance_due_date: balance > 0 ? params.dueDate ?? payment.balance_due_date : null,
+        method: params.method ?? payment.method,
+      })
+      .eq("id", payment.id);
+    if (pErr) throw pErr;
+
+    await supabase
+      .from("payment_allocations")
+      .update({ active: false })
+      .eq("payment_id", payment.id)
+      .eq("active", true);
+
+    if (paidAmount > 0) {
+      const boxes = effectiveDuration * Math.max(1, effectiveMeals.length);
+      const autoSplit = calculatePaymentSplit({
+        amountPaid: paidAmount,
+        totalBoxes: boxes,
+        productRate: effectiveProductRate,
+        deliveryRate: effectiveDeliveryRate,
+        profitRate: effectiveProfitRate,
+        foodOpenPct: settings.foodOpenPct,
+        foodReservePct: settings.foodReservePct,
+      });
+      const split = resolvePaymentSplit(autoSplit, params.customAllocation);
+
+      const { error: aErr } = await supabase.from("payment_allocations").insert({
+        payment_id: payment.id,
+        payment_entry_id: null,
+        txn_id: payment.txn_id,
+        boxes,
+        product_amount: split.productAmount,
+        delivery_amount: split.deliveryAmount,
+        profit_amount: split.profitAmount,
+        food_total_amount: split.foodTotalAmount,
+        food_open_amount: split.foodOpenAmount,
+        food_reserve_amount: split.foodReserveAmount,
+        allocation_date: payment.payment_date || todayISO(),
+        active: true,
+      });
+      if (aErr) throw aErr;
+    }
+  }
+
+  await logAudit(
+    client.id,
+    client.code,
+    "Sales/Admin",
+    "Edited Client Plan, Amount & Allocation",
+    "client",
+    client.id,
+    `${params.name} · Paid ₹${params.paidAmount ?? 0}/₹${params.totalAmount ?? 0}`
+  );
+}
+
+export async function saveMasterMenuMealOverride(meal: MasterMeal) {
+  const { error } = await supabase.from("master_menu_custom").upsert(
+    {
+      day: meal.day,
+      meal: meal.meal,
+      title: meal.title,
+      ingredients_json: meal.ingredients,
+      base_cost: round2(meal.baseCost),
+      macros_json: meal.macros,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: "day,meal" }
+  );
+  if (error) throw error;
+
+  await logAudit(
+    null,
+    null,
+    "Admin",
+    "Updated Master Menu Baseline",
+    "master_menu_custom",
+    `${meal.day}:${meal.meal}`,
+    `${meal.day} ${meal.mealLabel}: ${meal.title} (₹${round2(meal.baseCost)}, ${meal.macros.protein}g P / ${meal.macros.calories} kcal)`
+  );
+}
+
+export async function resetMasterMenuMealOverride(day: DayOfWeek, meal: MealType) {
+  const { error } = await supabase
+    .from("master_menu_custom")
+    .delete()
+    .eq("day", day)
+    .eq("meal", meal);
+  if (error) throw error;
+
+  await logAudit(
+    null,
+    null,
+    "Admin",
+    "Reset Master Menu Baseline",
+    "master_menu_custom",
+    `${day}:${meal}`,
+    `Restored ${day} ${meal} to default baseline`
+  );
 }
