@@ -309,7 +309,7 @@ create table if not exists public.manual_income (
   created_at timestamptz not null default now()
 );
 
--- 8. Daily Checklists, Inventory & Audit Logs
+-- 8. Daily Checklists & Audit Logs
 create table if not exists public.daily_checklists (
   date date primary key,
   meals_updated boolean not null default false,
@@ -319,26 +319,6 @@ create table if not exists public.daily_checklists (
   product_no_expense boolean not null default false,
   closed_at timestamptz,
   report_snapshot jsonb not null default '{}'::jsonb
-);
-
-create table if not exists public.inventory_items (
-  id uuid primary key default gen_random_uuid(),
-  name text not null unique,
-  category text not null check (category in ('raw_material', 'packaging')),
-  unit text not null,
-  current_stock numeric(14,3) not null default 0,
-  min_threshold numeric(14,3) not null default 0,
-  unit_cost numeric(12,2) not null default 0,
-  updated_at timestamptz not null default now()
-);
-
-create table if not exists public.inventory_transactions (
-  id uuid primary key default gen_random_uuid(),
-  item_id uuid not null references public.inventory_items(id) on delete cascade,
-  type text not null check (type in ('restock', 'consume', 'adjust')),
-  quantity numeric(14,3) not null,
-  note text not null default '',
-  created_at timestamptz not null default now()
 );
 
 create table if not exists public.audit_logs (
@@ -406,8 +386,6 @@ alter table public.reserve_unlock_requests enable row level security;
 alter table public.account_expenses enable row level security;
 alter table public.manual_income enable row level security;
 alter table public.daily_checklists enable row level security;
-alter table public.inventory_items enable row level security;
-alter table public.inventory_transactions enable row level security;
 alter table public.audit_logs enable row level security;
 
 create policy "own_role_read" on public.user_roles for select to authenticated using (auth.uid() = user_id);
@@ -421,7 +399,7 @@ begin
     'allocation_settings','opening_balances','food_items','master_menu_custom',
     'enquiries','clients','subscriptions','meal_logs','payments','payment_entries',
     'payment_allocations','reserve_unlock_requests','account_expenses','manual_income',
-    'daily_checklists','inventory_items','inventory_transactions','audit_logs'
+    'daily_checklists','audit_logs'
   ] loop
     execute format('drop policy if exists "staff_all" on public.%I', tbl);
     execute format('create policy "staff_all" on public.%I for all to authenticated using (true) with check (true)', tbl);

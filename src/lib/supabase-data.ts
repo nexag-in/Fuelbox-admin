@@ -231,26 +231,6 @@ export interface DailyChecklistRecord {
   } | null;
 }
 
-export interface InventoryItemRecord {
-  id: string;
-  name: string;
-  category: "raw_material" | "packaging";
-  unit: string;
-  current_stock: number;
-  min_threshold: number;
-  unit_cost: number;
-  updated_at: string;
-}
-
-export interface InventoryTransactionRecord {
-  id: string;
-  item_id: string;
-  type: "restock" | "consume" | "adjust";
-  quantity: number;
-  note: string;
-  created_at: string;
-}
-
 export interface AuditLogRecord {
   id: number;
   client_id: string | null;
@@ -286,8 +266,6 @@ export interface TfbData {
   expenses: ExpenseRecord[];
   manualIncome: ManualIncomeRecord[];
   dailyChecklists: DailyChecklistRecord[];
-  inventoryItems: InventoryItemRecord[];
-  inventoryTransactions: InventoryTransactionRecord[];
   auditLogs: AuditLogRecord[];
   accountSummaries: {
     product: { opening: number; allocated: number; expenses: number; balance: number; purchases: number };
@@ -411,8 +389,6 @@ export async function fetchAllTfbData(): Promise<TfbData> {
     expRes,
     incRes,
     checkRes,
-    invRes,
-    invTxnRes,
     auditRes,
   ] = await Promise.all([
     supabase.from("allocation_settings").select("*").eq("id", 1).maybeSingle(),
@@ -430,8 +406,6 @@ export async function fetchAllTfbData(): Promise<TfbData> {
     supabase.from("account_expenses").select("*").order("expense_date", { ascending: false }),
     supabase.from("manual_income").select("*").order("entry_date", { ascending: false }),
     supabase.from("daily_checklists").select("*").order("date", { ascending: false }),
-    supabase.from("inventory_items").select("*").order("category").order("name"),
-    supabase.from("inventory_transactions").select("*").order("created_at", { ascending: false }).limit(200),
     supabase.from("audit_logs").select("*").order("id", { ascending: false }).limit(300),
   ]);
 
@@ -539,16 +513,6 @@ export async function fetchAllTfbData(): Promise<TfbData> {
     received_amount: Number(m.received_amount),
   }));
   const dailyChecklists: DailyChecklistRecord[] = checkRes.data || [];
-  const inventoryItems: InventoryItemRecord[] = (invRes.data || []).map((i: any) => ({
-    ...i,
-    current_stock: Number(i.current_stock),
-    min_threshold: Number(i.min_threshold),
-    unit_cost: Number(i.unit_cost),
-  }));
-  const inventoryTransactions: InventoryTransactionRecord[] = (invTxnRes.data || []).map((t: any) => ({
-    ...t,
-    quantity: Number(t.quantity),
-  }));
   const auditLogs: AuditLogRecord[] = auditRes.data || [];
 
   // Auto-Expire Check (24h–72h grace period without upgrade -> move client to inactive)
@@ -581,8 +545,6 @@ export async function fetchAllTfbData(): Promise<TfbData> {
     expenses,
     manualIncome,
     dailyChecklists,
-    inventoryItems,
-    inventoryTransactions,
     auditLogs,
     accountSummaries,
   };
@@ -1260,8 +1222,6 @@ export async function markMealStatus(params: {
         is_carry_forward: false,
       });
     }
-    await adjustInventoryIfPresent("Meal Boxes", -1, `Delivered ${mealType} to ${client.code}`);
-    await adjustInventoryIfPresent("Stickers", -1, `Delivered ${mealType} to ${client.code}`);
     await logAudit(client.id, client.code, "Operations", "Meal Delivered", "meal_log", sub.id, `${logDate} · ${mealType}`);
   } else if (status === "rejected") {
     if (cfPlaceholder) {
@@ -1352,11 +1312,6 @@ export async function unmarkMealStatus(params: {
     }
   }
 
-  if (target.status === "delivered") {
-    await adjustInventoryIfPresent("Meal Boxes", 1, `Undo delivered ${mealType} for ${client.code}`);
-    await adjustInventoryIfPresent("Stickers", 1, `Undo delivered ${mealType} for ${client.code}`);
-  }
-
   if (target.is_carry_forward) {
     await supabase
       .from("meal_logs")
@@ -1445,6 +1400,66 @@ export async function removeExpense(id: string, reason: string) {
     .eq("id", id);
   if (error) throw error;
   await logAudit(null, null, "Admin", "Removed expense", "expense", id, reason);
+}
+
+export async function updateExpense(params: {
+  data: TfbData;
+  expense: ExpenseRecord;
+  category: string;
+  party: string;
+  itemName: string;
+  quantity: number | null;
+  unit: string;
+  amount: number;
+  expenseDate: string;
+  notes: string;
+  usesReserve: boolean;
+}) {
+  const { expense } = params;
+  if (expense.account === "food") {
+    const { foodOpen, foodReserve } = params.data.accountSummaries;
+    const prevOpen = !expense.uses_reserve ? expense.amount : 0;
+    const prevReserve = expense.uses_reserve ? expense.amount : 0;
+    if (!params.usesReserve && params.amount > foodOpen.balance + prevOpen + 0.01) {
+      throw new Error(
+        `Open Kitchen Budget limit exceeded (available ₹${round2(foodOpen.balance + prevOpen)}).`
+      );
+    }
+    if (
+      params.usesReserve &&
+      params.amount > foodReserve.unlockedAvailable + prevReserve + 0.01
+    ) {
+      throw new Error(
+        `Unlocked Reserve limit exceeded (available ₹${round2(foodReserve.unlockedAvailable + prevReserve)}).`
+      );
+    }
+  }
+
+  const { error } = await supabase
+    .from("account_expenses")
+    .update({
+      category: params.category,
+      party: params.party,
+      item_name: params.itemName,
+      quantity: params.quantity,
+      unit: params.unit,
+      amount: params.amount,
+      expense_date: params.expenseDate,
+      notes: params.notes,
+      uses_reserve: expense.account === "food" ? params.usesReserve : false,
+    })
+    .eq("id", expense.id);
+  if (error) throw error;
+
+  await logAudit(
+    null,
+    null,
+    "Operations",
+    `Edited ${expense.account} expense`,
+    "expense",
+    expense.id,
+    `${expense.txn_id} · ${params.category} · ₹${expense.amount} -> ₹${params.amount}`
+  );
 }
 
 export async function requestReserveUnlock(params: {
@@ -1587,86 +1602,8 @@ export async function saveDailyChecklist(params: {
   await logAudit(null, null, "Sales", "Saved Daily EOD Checklist", "daily_checklist", params.date, `Delivered: ${params.reportSnapshot?.deliveredTotal ?? 0}`);
 }
 
-export async function addInventoryItem(params: {
-  name: string;
-  category: "raw_material" | "packaging";
-  unit: string;
-  currentStock: number;
-  minThreshold: number;
-  unitCost: number;
-}) {
-  const { error } = await supabase.from("inventory_items").insert({
-    name: params.name,
-    category: params.category,
-    unit: params.unit,
-    current_stock: params.currentStock,
-    min_threshold: params.minThreshold,
-    unit_cost: params.unitCost,
-  });
-  if (error) throw error;
-}
-
-export async function adjustInventoryItem(params: {
-  item: InventoryItemRecord;
-  type: "restock" | "consume" | "adjust";
-  quantity: number;
-  minThreshold?: number;
-  note: string;
-}) {
-  const nextStock =
-    params.type === "restock"
-      ? round3(params.item.current_stock + Math.abs(params.quantity))
-      : params.type === "consume"
-        ? Math.max(0, round3(params.item.current_stock - Math.abs(params.quantity)))
-        : Math.max(0, round3(params.quantity));
-
-  const { error } = await supabase
-    .from("inventory_items")
-    .update({
-      current_stock: nextStock,
-      min_threshold: params.minThreshold ?? params.item.min_threshold,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("id", params.item.id);
-  if (error) throw error;
-
-  await supabase.from("inventory_transactions").insert({
-    item_id: params.item.id,
-    type: params.type,
-    quantity: params.quantity,
-    note: params.note,
-  });
-
-  await logAudit(null, null, "Kitchen/Admin", `Inventory ${params.type}: ${params.item.name}`, "inventory", params.item.id, `${params.item.current_stock} -> ${nextStock} ${params.item.unit}`);
-}
-
-async function adjustInventoryIfPresent(name: string, delta: number, note: string) {
-  const { data: item } = await supabase
-    .from("inventory_items")
-    .select("*")
-    .ilike("name", name)
-    .maybeSingle();
-  if (!item) return;
-
-  const nextStock = Math.max(0, round3(Number(item.current_stock) + delta));
-  await supabase
-    .from("inventory_items")
-    .update({ current_stock: nextStock, updated_at: new Date().toISOString() })
-    .eq("id", item.id);
-  await supabase.from("inventory_transactions").insert({
-    item_id: item.id,
-    type: delta >= 0 ? "restock" : "consume",
-    quantity: Math.abs(delta),
-    note,
-  });
-}
-
 function round2(n: number) {
   return Math.round(n * 100) / 100;
-}
-
-function round3(n: number) {
-  return Math.round(n * 1000) / 1000;
 }
 
 export async function updateEnquiry(params: {
@@ -1757,9 +1694,13 @@ export async function updateClientPlanAndPayment(params: {
   name: string;
   phone: string;
   address: string;
+  heightCm?: number | null;
+  weightKg?: number | null;
   goal: string;
+  activity?: string;
   leadSource: string;
   leadSourceDetail: string;
+  notes?: string;
   meals?: MealSlot[];
   schedule?: Schedule;
   startDate?: string;
@@ -1781,7 +1722,10 @@ export async function updateClientPlanAndPayment(params: {
       name: params.name,
       phone: params.phone,
       address: params.address,
+      height_cm: params.heightCm ?? client.height_cm,
+      weight_kg: params.weightKg ?? client.weight_kg,
       goal: params.goal,
+      activity: params.activity ?? client.activity,
       lead_source: params.leadSource,
       lead_source_detail: params.leadSourceDetail,
     })
@@ -1822,6 +1766,7 @@ export async function updateClientPlanAndPayment(params: {
         product_rate: effectiveProductRate,
         delivery_rate: effectiveDeliveryRate,
         profit_rate: effectiveProfitRate,
+        notes: params.notes ?? sub.notes,
       })
       .eq("id", sub.id);
     if (sErr) throw sErr;
@@ -1844,9 +1789,58 @@ export async function updateClientPlanAndPayment(params: {
         balance_amount: balance,
         balance_due_date: balance > 0 ? params.dueDate ?? payment.balance_due_date : null,
         method: params.method ?? payment.method,
+        notes: params.notes ?? payment.notes,
       })
       .eq("id", payment.id);
     if (pErr) throw pErr;
+
+    // Keep payment_entries aligned with edited paidAmount when 0 or 1 entry exists
+    const { data: existingEntries } = await supabase
+      .from("payment_entries")
+      .select("*")
+      .eq("payment_id", payment.id)
+      .order("created_at", { ascending: true });
+    let primaryEntryId: string | null = existingEntries?.[0]?.id ?? null;
+
+    if (paidAmount > 0) {
+      if (!existingEntries || existingEntries.length === 0) {
+        const { data: insertedEntry } = await supabase
+          .from("payment_entries")
+          .insert({
+            payment_id: payment.id,
+            txn_id: payment.txn_id,
+            amount: paidAmount,
+            paid_on: payment.payment_date || todayISO(),
+            method: params.method ?? payment.method,
+            notes: params.notes || "Plan payment",
+          })
+          .select()
+          .single();
+        primaryEntryId = insertedEntry?.id ?? null;
+      } else if (existingEntries.length === 1) {
+        await supabase
+          .from("payment_entries")
+          .update({
+            amount: paidAmount,
+            method: params.method ?? payment.method,
+          })
+          .eq("id", existingEntries[0].id);
+      } else {
+        const currentSum = existingEntries.reduce(
+          (s: number, e: any) => s + Number(e.amount),
+          0
+        );
+        const delta = round2(paidAmount - currentSum);
+        if (Math.abs(delta) > 0.01) {
+          const last = existingEntries[existingEntries.length - 1];
+          const adjustedLast = Math.max(0, round2(Number(last.amount) + delta));
+          await supabase
+            .from("payment_entries")
+            .update({ amount: adjustedLast })
+            .eq("id", last.id);
+        }
+      }
+    }
 
     await supabase
       .from("payment_allocations")
@@ -1869,7 +1863,7 @@ export async function updateClientPlanAndPayment(params: {
 
       const { error: aErr } = await supabase.from("payment_allocations").insert({
         payment_id: payment.id,
-        payment_entry_id: null,
+        payment_entry_id: primaryEntryId,
         txn_id: payment.txn_id,
         boxes,
         product_amount: split.productAmount,
@@ -1938,5 +1932,294 @@ export async function resetMasterMenuMealOverride(day: DayOfWeek, meal: MealType
     "master_menu_custom",
     `${day}:${meal}`,
     `Restored ${day} ${meal} to default baseline`
+  );
+}
+
+
+const MEAL_SLOT_TAG_RE = /^\[Slot:\s*([^\]]+)\]\s*/i;
+
+export function parsePaymentEntryNotes(
+  notes: string,
+  fallbackSlot: string
+): { mealSlot: string; cleanNotes: string } {
+  const raw = (notes || "").trim();
+  const match = raw.match(MEAL_SLOT_TAG_RE);
+  if (!match) {
+    return { mealSlot: fallbackSlot, cleanNotes: raw };
+  }
+  return {
+    mealSlot: match[1].trim() || fallbackSlot,
+    cleanNotes: raw.replace(MEAL_SLOT_TAG_RE, "").trim(),
+  };
+}
+
+export function encodePaymentEntryNotes(
+  mealSlot: string,
+  cleanNotes: string,
+  fallbackSlot: string
+): string {
+  const trimmedSlot = mealSlot.trim();
+  const trimmedNotes = cleanNotes.trim();
+  if (!trimmedSlot || trimmedSlot === fallbackSlot) {
+    return trimmedNotes;
+  }
+  return trimmedNotes ? `[Slot: ${trimmedSlot}] ${trimmedNotes}` : `[Slot: ${trimmedSlot}]`;
+}
+
+export interface PaymentEntrySnapshot {
+  prevAmount: number;
+  prevPaidOn: string;
+  prevMethod: string;
+  prevNotes: string;
+}
+
+export function getPaymentEntryEditSnapshot(
+  entryId: string,
+  auditLogs: AuditLogRecord[]
+): PaymentEntrySnapshot | null {
+  const latest = auditLogs.find(
+    (a) =>
+      a.entity_id === entryId &&
+      (a.entity === "payment_entry_snapshot" || a.entity === "payment_entry_reverted")
+  );
+  if (!latest || latest.entity !== "payment_entry_snapshot") return null;
+  try {
+    const parsed = JSON.parse(latest.details);
+    if (typeof parsed?.prevAmount === "number") {
+      return parsed as PaymentEntrySnapshot;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function recalculatePaymentAndAllocations(params: {
+  payment: PaymentRecord;
+  sub?: SubscriptionRecord;
+  settings: AllocationSettings;
+}) {
+  const { payment, sub, settings } = params;
+  const { data: rows, error: eErr } = await supabase
+    .from("payment_entries")
+    .select("*")
+    .eq("payment_id", payment.id)
+    .order("paid_on", { ascending: true })
+    .order("created_at", { ascending: true });
+  if (eErr) throw eErr;
+
+  const entries = rows || [];
+  const newPaid = round2(entries.reduce((s, r) => s + Number(r.amount || 0), 0));
+  const newBalance = Math.max(0, round2(payment.total_amount - newPaid));
+  const latestEntry = entries[entries.length - 1];
+
+  const { error: pErr } = await supabase
+    .from("payments")
+    .update({
+      paid_amount: newPaid,
+      balance_amount: newBalance,
+      balance_due_date: newBalance > 0 ? payment.balance_due_date : null,
+      method: latestEntry?.method ?? payment.method,
+      payment_date: latestEntry?.paid_on ?? payment.payment_date,
+    })
+    .eq("id", payment.id);
+  if (pErr) throw pErr;
+
+  await supabase
+    .from("payment_allocations")
+    .update({ active: false })
+    .eq("payment_id", payment.id)
+    .eq("active", true);
+
+  if (sub && entries.length > 0) {
+    const boxes = sub.duration_days * Math.max(1, sub.meals.length);
+    let runProd = 0;
+    let runDel = 0;
+    let runProf = 0;
+
+    for (const entry of entries) {
+      const amt = Number(entry.amount || 0);
+      if (amt <= 0) continue;
+      const split = calculatePaymentSplit({
+        amountPaid: amt,
+        totalBoxes: boxes,
+        productRate: sub.product_rate,
+        deliveryRate: sub.delivery_rate,
+        profitRate: sub.profit_rate,
+        foodOpenPct: settings.foodOpenPct,
+        foodReservePct: settings.foodReservePct,
+        priorProductAllocated: runProd,
+        priorDeliveryAllocated: runDel,
+        priorProfitAllocated: runProf,
+      });
+      runProd = round2(runProd + split.productAmount);
+      runDel = round2(runDel + split.deliveryAmount);
+      runProf = round2(runProf + split.profitAmount);
+
+      const { error: aErr } = await supabase.from("payment_allocations").insert({
+        payment_id: payment.id,
+        payment_entry_id: entry.id,
+        txn_id: entry.txn_id,
+        boxes,
+        product_amount: split.productAmount,
+        delivery_amount: split.deliveryAmount,
+        profit_amount: split.profitAmount,
+        food_total_amount: split.foodTotalAmount,
+        food_open_amount: split.foodOpenAmount,
+        food_reserve_amount: split.foodReserveAmount,
+        allocation_date: entry.paid_on,
+        active: true,
+      });
+      if (aErr) throw aErr;
+    }
+  }
+}
+
+export async function editPaymentEntry(params: {
+  client: ClientRecord;
+  entry: PaymentEntryRecord;
+  payment: PaymentRecord;
+  sub?: SubscriptionRecord;
+  settings: AllocationSettings;
+  amount: number;
+  paidOn: string;
+  method: string;
+  notes: string;
+}) {
+  const { client, entry, payment, sub, settings } = params;
+  if (params.amount < 0) {
+    throw new Error("Payment amount cannot be negative.");
+  }
+
+  const snapshot: PaymentEntrySnapshot = {
+    prevAmount: entry.amount,
+    prevPaidOn: entry.paid_on,
+    prevMethod: entry.method,
+    prevNotes: entry.notes || "",
+  };
+
+  const { error } = await supabase
+    .from("payment_entries")
+    .update({
+      amount: round2(params.amount),
+      paid_on: params.paidOn,
+      method: params.method,
+      notes: params.notes,
+    })
+    .eq("id", entry.id);
+  if (error) throw error;
+
+  await recalculatePaymentAndAllocations({ payment, sub, settings });
+
+  await logAudit(
+    client.id,
+    client.code,
+    "Sales/Admin",
+    "Payment Entry Snapshot",
+    "payment_entry_snapshot",
+    entry.id,
+    JSON.stringify(snapshot)
+  );
+  await logAudit(
+    client.id,
+    client.code,
+    "Sales/Admin",
+    "Edited Payment History Entry",
+    "payment_entry",
+    entry.id,
+    `${entry.txn_id}: ₹${entry.amount} (${entry.paid_on}) -> ₹${round2(params.amount)} (${params.paidOn})`
+  );
+}
+
+export async function undoOrRevertPaymentEntry(params: {
+  client: ClientRecord;
+  entry: PaymentEntryRecord;
+  payment: PaymentRecord;
+  sub?: SubscriptionRecord;
+  settings: AllocationSettings;
+  auditLogs: AuditLogRecord[];
+}): Promise<"reverted_edit" | "reversed_entry"> {
+  const { client, entry, payment, sub, settings, auditLogs } = params;
+  const snapshot = getPaymentEntryEditSnapshot(entry.id, auditLogs);
+
+  if (snapshot) {
+    const { error } = await supabase
+      .from("payment_entries")
+      .update({
+        amount: snapshot.prevAmount,
+        paid_on: snapshot.prevPaidOn,
+        method: snapshot.prevMethod,
+        notes: snapshot.prevNotes,
+      })
+      .eq("id", entry.id);
+    if (error) throw error;
+
+    await recalculatePaymentAndAllocations({ payment, sub, settings });
+    await logAudit(
+      client.id,
+      client.code,
+      "Sales/Admin",
+      "Reverted Edited Payment Entry",
+      "payment_entry_reverted",
+      entry.id,
+      `${entry.txn_id} restored to ₹${snapshot.prevAmount} (${snapshot.prevPaidOn})`
+    );
+    return "reverted_edit";
+  }
+
+  await supabase
+    .from("payment_allocations")
+    .delete()
+    .eq("payment_entry_id", entry.id);
+
+  const { error } = await supabase
+    .from("payment_entries")
+    .delete()
+    .eq("id", entry.id);
+  if (error) throw error;
+
+  await recalculatePaymentAndAllocations({ payment, sub, settings });
+  await logAudit(
+    client.id,
+    client.code,
+    "Sales/Admin",
+    "Reversed Accidental Payment Entry",
+    "payment_entry",
+    entry.id,
+    `${entry.txn_id}: ₹${entry.amount} (${entry.paid_on}, ${entry.method}) removed & balances recalculated`
+  );
+  return "reversed_entry";
+}
+
+export async function deleteClientPermanently(client: ClientRecord) {
+  const { data: pays } = await supabase
+    .from("payments")
+    .select("id")
+    .eq("client_id", client.id);
+  const payIds = (pays || []).map((p: any) => p.id);
+
+  if (payIds.length > 0) {
+    await supabase.from("payment_allocations").delete().in("payment_id", payIds);
+    await supabase.from("payment_entries").delete().in("payment_id", payIds);
+  }
+  await supabase.from("payments").delete().eq("client_id", client.id);
+  await supabase.from("meal_logs").delete().eq("client_id", client.id);
+  await supabase.from("subscriptions").delete().eq("client_id", client.id);
+  await supabase
+    .from("enquiries")
+    .update({ converted_client_id: null, status: "quoted" })
+    .eq("converted_client_id", client.id);
+
+  const { error } = await supabase.from("clients").delete().eq("id", client.id);
+  if (error) throw error;
+
+  await logAudit(
+    null,
+    client.code,
+    "Admin/Sales",
+    "Permanently Deleted Client",
+    "client",
+    client.id,
+    `${client.name} (${client.code}) and all schedules, logs & payment records permanently removed`
   );
 }

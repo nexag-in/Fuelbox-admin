@@ -23,7 +23,6 @@ import {
   Truck,
   Users,
   UtensilsCrossed,
-  Warehouse,
   XCircle,
 } from "lucide-react";
 import { FinanceShell, type FinanceNavItem } from "@/components/shells/FinanceShell";
@@ -32,7 +31,6 @@ import { DailyChecklistAndReport } from "@/components/sales/DailyChecklistAndRep
 import { EnquiryListAndConversion } from "@/components/sales/EnquiryListAndConversion";
 import { QuotationGenerator } from "@/components/sales/QuotationGenerator";
 import { AccountExpensePanel } from "@/components/shared/AccountExpensePanel";
-import { InventoryPanel } from "@/components/shared/InventoryPanel";
 import { exportAccountWorkbook, exportClientsWorkbook } from "@/lib/excel-export";
 import { rupee } from "@/lib/finance";
 import {
@@ -88,7 +86,6 @@ export function AdminDashboard({
     { to: "/admin/product", label: "Product", icon: Package },
     { to: "/admin/delivery", label: "Delivery", icon: Truck },
     { to: "/admin/profit", label: "Profit", icon: TrendingUp },
-    { to: "/admin/inventory", label: "Inventory", icon: Warehouse },
     { to: "/admin/menu", label: "Master Menu", icon: UtensilsCrossed },
     { to: "/admin/excel", label: "Excel Reports", icon: Download },
     { to: "/admin/settings", label: "Settings", icon: Settings },
@@ -160,7 +157,6 @@ export function AdminDashboard({
             <AccountExpensePanel data={data} account="profit" title="Profit" />
           }
         />
-        <Route path="inventory" element={<InventoryPanel data={data} />} />
         <Route path="menu" element={<AdminMasterMenu data={data} />} />
         <Route path="excel" element={<AdminExcelCenter data={data} />} />
         <Route path="settings" element={<AdminSettings data={data} />} />
@@ -197,7 +193,7 @@ function AdminOverview({ data }: { data: TfbData }) {
           Admin Master Dashboard
         </h1>
         <p className="mt-1 text-sm text-muted-foreground">
-          Real-time overview across Sales, Kitchen 70/30, Product, Delivery, Profit &amp; Inventory
+          Real-time overview across Sales, Kitchen 70/30, Product, Delivery &amp; Profit
         </p>
       </div>
 

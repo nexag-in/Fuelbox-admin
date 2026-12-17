@@ -30,7 +30,7 @@ export const ROLE_CREDENTIALS: RoleCredentialConfig[] = [
     displayName: "Admin",
     roleLabel: "Admin Master Control",
     homePath: "/admin",
-    description: "Full master control, 30% reserve approvals, inventory & settings",
+    description: "Full master control, 30% reserve approvals & settings",
   },
   {
     role: "sales",

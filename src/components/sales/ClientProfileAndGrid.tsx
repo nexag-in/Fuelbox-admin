@@ -5,10 +5,14 @@ import {
   ArrowLeft,
   ArrowUpCircle,
   Check,
+  ChevronRight,
   CreditCard,
   Edit3,
+  History,
   RotateCcw,
   Search,
+  Trash2,
+  Undo2,
   UserCheck,
   UserX,
 } from "lucide-react";
@@ -23,6 +27,7 @@ import {
   EditableAllocationPreview,
   sumAllocation,
 } from "@/components/shared/EditableAllocationPreview";
+import { ACTIVITY_OPTIONS } from "@/lib/scaling";
 import {
   addDays,
   buildPlanDays,
@@ -38,13 +43,20 @@ import {
   type Schedule,
 } from "@/lib/schedule";
 import {
+  deleteClientPermanently,
+  editPaymentEntry,
+  encodePaymentEntryNotes,
+  getPaymentEntryEditSnapshot,
   markMealStatus,
+  parsePaymentEntryNotes,
   recordBalancePayment,
   toggleClientStatus,
+  undoOrRevertPaymentEntry,
   unmarkMealStatus,
   updateClientPlanAndPayment,
   upgradeOrRenewSubscription,
   type ClientRecord,
+  type PaymentEntryRecord,
   type PaymentRecord,
   type SubscriptionRecord,
   type TfbData,
@@ -76,6 +88,8 @@ export function ClientListAndProfile({
   const [editClientTarget, setEditClientTarget] = useState<ClientRecord | null>(
     null
   );
+  const [showPaymentHistory, setShowPaymentHistory] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<ClientRecord | null>(null);
 
   const selectedClient = data.clients.find((c) => c.id === selectedClientId);
 
@@ -98,16 +112,28 @@ export function ClientListAndProfile({
 
   return (
     <div className="space-y-4">
-      {selectedClient ? (
+      {selectedClient && showPaymentHistory ? (
+        <ClientPaymentHistoryView
+          data={data}
+          client={selectedClient}
+          onBack={() => setShowPaymentHistory(false)}
+          onOpenPay={(payment) => setPayModal({ client: selectedClient, payment })}
+        />
+      ) : selectedClient ? (
         <ClientProfileView
           data={data}
           client={selectedClient}
-          onBack={() => onSelectClient(null)}
+          onBack={() => {
+            setShowPaymentHistory(false);
+            onSelectClient(null);
+          }}
           onOpenUpgrade={(sub, mode) =>
             setUpgradeSub({ client: selectedClient, sub, mode })
           }
           onOpenPay={(payment) => setPayModal({ client: selectedClient, payment })}
           onOpenEdit={() => setEditClientTarget(selectedClient)}
+          onOpenPaymentHistory={() => setShowPaymentHistory(true)}
+          onRequestDelete={() => setDeleteTarget(selectedClient)}
         />
       ) : (
         <>
@@ -257,7 +283,10 @@ export function ClientListAndProfile({
                           <Button
                             size="sm"
                             variant="outline"
-                            onClick={() => onSelectClient(client.id)}
+                            onClick={() => {
+                              setShowPaymentHistory(false);
+                              onSelectClient(client.id);
+                            }}
                           >
                             26-Box Profile
                           </Button>
@@ -267,6 +296,14 @@ export function ClientListAndProfile({
                             onClick={() => setEditClientTarget(client)}
                           >
                             <Edit3 className="h-3.5 w-3.5" /> Edit
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            onClick={() => setDeleteTarget(client)}
+                            title="Permanently Delete Client"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
                           </Button>
                           {pendingPay && (
                             <Button
@@ -338,6 +375,18 @@ export function ClientListAndProfile({
           onClose={() => setEditClientTarget(null)}
         />
       )}
+
+      {deleteTarget && (
+        <DeleteClientModal
+          client={deleteTarget}
+          onClose={() => setDeleteTarget(null)}
+          onDeleted={() => {
+            setDeleteTarget(null);
+            setShowPaymentHistory(false);
+            onSelectClient(null);
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -349,6 +398,8 @@ export function ClientProfileView({
   onOpenUpgrade,
   onOpenPay,
   onOpenEdit,
+  onOpenPaymentHistory,
+  onRequestDelete,
 }: {
   data: TfbData;
   client: ClientRecord;
@@ -359,6 +410,8 @@ export function ClientProfileView({
   ) => void;
   onOpenPay: (payment: PaymentRecord) => void;
   onOpenEdit: () => void;
+  onOpenPaymentHistory: () => void;
+  onRequestDelete: () => void;
 }) {
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
@@ -522,6 +575,14 @@ export function ClientProfileView({
               </>
             )}
           </Button>
+          <Button
+            size="sm"
+            variant="danger"
+            onClick={onRequestDelete}
+            disabled={busy}
+          >
+            <Trash2 className="h-3.5 w-3.5" /> Delete Client
+          </Button>
         </div>
       </div>
 
@@ -669,6 +730,43 @@ export function ClientProfileView({
           </div>
         </Card>
       )}
+
+      <button
+        type="button"
+        onClick={onOpenPaymentHistory}
+        className="block w-full text-left"
+      >
+        <Card className="cursor-pointer border-primary/20 bg-accent/30 p-5 transition hover:border-primary hover:bg-accent/50">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="rounded-xl bg-primary/15 p-2.5 text-primary">
+                <History className="h-5 w-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-foreground">
+                  Payment History
+                </h3>
+                <p className="text-xs text-muted-foreground">
+                  View chronological payment logs, edit past entries, or undo/revert accidental payments ({data.paymentEntries.filter((e) => pays.some((p) => p.id === e.payment_id)).length} recorded entries)
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-4">
+              <div className="text-right text-xs">
+                <div>
+                  Lifetime Paid:{" "}
+                  <strong className="text-emerald-700">{rupee(lifetimePaid)}</strong>
+                </div>
+                <div>
+                  Balance:{" "}
+                  <strong className="text-amber-700">{rupee(balance)}</strong>
+                </div>
+              </div>
+              <ChevronRight className="h-5 w-5 text-primary" />
+            </div>
+          </div>
+        </Card>
+      </button>
 
       <Card className="p-5">
         <h3 className="mb-3 text-sm font-bold">Update History</h3>
@@ -1122,10 +1220,18 @@ function EditClientPlanAndPaymentModal({
   const [name, setName] = useState(client.name);
   const [phone, setPhone] = useState(client.phone);
   const [address, setAddress] = useState(client.address || "");
+  const [heightCm, setHeightCm] = useState<number>(client.height_cm ?? 170);
+  const [weightKg, setWeightKg] = useState<number>(client.weight_kg ?? 70);
+  const [activity, setActivity] = useState<string>(
+    client.activity || ACTIVITY_OPTIONS[2].value
+  );
   const [goal, setGoal] = useState(client.goal);
   const [leadSource, setLeadSource] = useState(client.lead_source);
   const [leadSourceDetail, setLeadSourceDetail] = useState(
     client.lead_source_detail || ""
+  );
+  const [notes, setNotes] = useState(
+    activePay?.notes || activeSub?.notes || ""
   );
 
   const [meals, setMeals] = useState<MealSlot[]>(activeSub?.meals ?? []);
@@ -1244,9 +1350,13 @@ function EditClientPlanAndPaymentModal({
         name: name.trim(),
         phone: phone.trim(),
         address: address.trim(),
+        heightCm,
+        weightKg,
+        activity,
         goal,
         leadSource,
         leadSourceDetail: leadSourceDetail.trim(),
+        notes: notes.trim(),
         meals,
         schedule,
         startDate,
@@ -1309,6 +1419,47 @@ function EditClientPlanAndPaymentModal({
               onChange={(e) => setAddress(e.target.value)}
               className="mt-1 w-full rounded-xl border px-3 py-1.5"
             />
+          </div>
+        </div>
+
+        <div className="grid gap-3 sm:grid-cols-3">
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Height (cm)
+            </label>
+            <input
+              type="number"
+              value={heightCm}
+              onChange={(e) => setHeightCm(Number(e.target.value) || 0)}
+              className="mt-1 w-full rounded-xl border px-3 py-1.5"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Weight (kg)
+            </label>
+            <input
+              type="number"
+              value={weightKg}
+              onChange={(e) => setWeightKg(Number(e.target.value) || 0)}
+              className="mt-1 w-full rounded-xl border px-3 py-1.5"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Activity
+            </label>
+            <select
+              value={activity}
+              onChange={(e) => setActivity(e.target.value)}
+              className="mt-1 w-full rounded-xl border bg-card px-2.5 py-1.5 text-xs"
+            >
+              {ACTIVITY_OPTIONS.map((a) => (
+                <option key={a.value} value={a.value}>
+                  {a.label}
+                </option>
+              ))}
+            </select>
           </div>
         </div>
 
@@ -1423,6 +1574,29 @@ function EditClientPlanAndPaymentModal({
                 </div>
               </div>
             </div>
+
+            {meals.length > 0 && (
+              <div className="grid gap-2 sm:grid-cols-3">
+                {meals.map((slot, idx) => (
+                  <div key={slot.meal}>
+                    <label className="text-[11px] text-muted-foreground">
+                      {slot.meal} Delivery Time
+                    </label>
+                    <input
+                      value={slot.time}
+                      onChange={(e) =>
+                        setMeals((prev) =>
+                          prev.map((m, i) =>
+                            i === idx ? { ...m, time: e.target.value } : m
+                          )
+                        )
+                      }
+                      className="mt-0.5 w-full rounded-lg border bg-card px-2.5 py-1 text-xs"
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
 
             <div className="grid gap-3 sm:grid-cols-3">
               <div>
@@ -1551,12 +1725,520 @@ function EditClientPlanAndPaymentModal({
           </>
         )}
 
+        <div>
+          <label className="text-xs font-semibold text-muted-foreground">
+            Plan / Payment Notes
+          </label>
+          <input
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            placeholder="Optional notes"
+            className="mt-1 w-full rounded-xl border px-3 py-1.5"
+          />
+        </div>
+
         <div className="flex justify-end gap-2 pt-2">
           <Button variant="outline" onClick={onClose}>
             Cancel
           </Button>
           <Button onClick={handleSave} disabled={busy}>
             Save Changes &amp; Update Dashboards
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+
+function ClientPaymentHistoryView({
+  data,
+  client,
+  onBack,
+  onOpenPay,
+}: {
+  data: TfbData;
+  client: ClientRecord;
+  onBack: () => void;
+  onOpenPay: (payment: PaymentRecord) => void;
+}) {
+  const qc = useQueryClient();
+  const [editingRow, setEditingRow] = useState<{
+    entry: PaymentEntryRecord;
+    payment: PaymentRecord;
+    sub?: SubscriptionRecord;
+    fallbackSlot: string;
+  } | null>(null);
+  const [undoRow, setUndoRow] = useState<{
+    entry: PaymentEntryRecord;
+    payment: PaymentRecord;
+    sub?: SubscriptionRecord;
+    hasSnapshot: boolean;
+  } | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const clientPays = data.payments.filter(
+    (p) => p.client_id === client.id && p.status === "active"
+  );
+  const payById = new Map(clientPays.map((p) => [p.id, p]));
+  const totalContracted = clientPays.reduce((s, p) => s + p.total_amount, 0);
+  const lifetimePaid = clientPays.reduce((s, p) => s + p.paid_amount, 0);
+  const balance = clientPays.reduce((s, p) => s + p.balance_amount, 0);
+  const pendingPay = clientPays.find((p) => p.balance_amount > 0);
+
+  const clientEntries = useMemo(() => {
+    return data.paymentEntries
+      .filter((e) => payById.has(e.payment_id))
+      .sort((a, b) => {
+        const dCmp = b.paid_on.localeCompare(a.paid_on);
+        if (dCmp !== 0) return dCmp;
+        return b.created_at.localeCompare(a.created_at);
+      });
+  }, [data.paymentEntries, clientPays]);
+
+  async function confirmUndo() {
+    if (!undoRow) return;
+    setBusy(true);
+    try {
+      const outcome = await undoOrRevertPaymentEntry({
+        client,
+        entry: undoRow.entry,
+        payment: undoRow.payment,
+        sub: undoRow.sub,
+        settings: data.settings,
+        auditLogs: data.auditLogs,
+      });
+      await qc.invalidateQueries({ queryKey: ["tfb-data"] });
+      toast.success(
+        outcome === "reverted_edit"
+          ? "Reverted edited payment entry & recalculated all dashboards!"
+          : "Reversed payment entry & recalculated balances/allocations!"
+      );
+      setUndoRow(null);
+    } catch (err: any) {
+      toast.error(err.message || "Undo failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <Button variant="outline" size="sm" onClick={onBack}>
+          <ArrowLeft className="h-3.5 w-3.5" /> Back to Client Profile
+        </Button>
+        {pendingPay && (
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => onOpenPay(pendingPay)}
+          >
+            <CreditCard className="h-3.5 w-3.5" /> Record Balance (
+            {rupee(pendingPay.balance_amount)})
+          </Button>
+        )}
+      </div>
+
+      <Card className="p-5">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2">
+              <Badge variant="wine">{client.code}</Badge>
+              <Badge variant="blue">Payment History</Badge>
+            </div>
+            <h2 className="mt-1.5 text-xl font-bold">
+              {client.name} · Chronological Payment Log
+            </h2>
+            <p className="text-xs text-muted-foreground">
+              Edit or undo any payment entry. Changes automatically recalculate Lifetime Paid, Balance, 70/30 Kitchen, Product, Delivery &amp; Profit splits.
+            </p>
+          </div>
+          <div className="grid grid-cols-3 gap-2.5 text-right text-xs">
+            <div className="rounded-xl bg-muted px-3 py-2">
+              <div className="text-muted-foreground">Total Plan</div>
+              <div className="text-sm font-bold">{rupee(totalContracted)}</div>
+            </div>
+            <div className="rounded-xl bg-accent/60 px-3 py-2">
+              <div className="text-muted-foreground">Lifetime Paid</div>
+              <div className="text-sm font-bold text-emerald-700">
+                {rupee(lifetimePaid)}
+              </div>
+            </div>
+            <div className="rounded-xl bg-amber-50 px-3 py-2">
+              <div className="text-muted-foreground">Balance</div>
+              <div className="text-sm font-bold text-amber-800">
+                {rupee(balance)}
+              </div>
+            </div>
+          </div>
+        </div>
+      </Card>
+
+      <Card className="overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead>
+              <tr className="border-b bg-muted/60 text-xs uppercase text-muted-foreground">
+                <th className="p-3">Date</th>
+                <th className="p-3">Txn ID</th>
+                <th className="p-3">Amount</th>
+                <th className="p-3">Plan / Meal Slot</th>
+                <th className="p-3">Payment Mode</th>
+                <th className="p-3">Notes</th>
+                <th className="p-3 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {clientEntries.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={7}
+                    className="p-8 text-center text-sm text-muted-foreground"
+                  >
+                    No payment entries logged yet for this client.
+                  </td>
+                </tr>
+              ) : (
+                clientEntries.map((entry) => {
+                  const payment = payById.get(entry.payment_id)!;
+                  const sub = payment.subscription_id
+                    ? data.subscriptions.find(
+                        (s) => s.id === payment.subscription_id
+                      )
+                    : undefined;
+                  const fallbackSlot = sub
+                    ? `${sub.type.toUpperCase()} · ${sub.meals.map((m) => m.meal).join(", ")}`
+                    : payment.kind.toUpperCase();
+                  const { mealSlot, cleanNotes } = parsePaymentEntryNotes(
+                    entry.notes,
+                    fallbackSlot
+                  );
+                  const snapshot = getPaymentEntryEditSnapshot(
+                    entry.id,
+                    data.auditLogs
+                  );
+
+                  return (
+                    <tr
+                      key={entry.id}
+                      className="border-b last:border-0 hover:bg-muted/25"
+                    >
+                      <td className="p-3 text-xs font-medium">
+                        {ddmmyyyy(entry.paid_on)}
+                      </td>
+                      <td className="p-3 font-mono text-xs text-muted-foreground">
+                        {entry.txn_id}
+                      </td>
+                      <td className="p-3 font-bold text-emerald-700">
+                        {rupee(entry.amount)}
+                      </td>
+                      <td className="p-3 text-xs">
+                        <span className="font-medium">{mealSlot}</span>
+                        {snapshot && (
+                          <Badge variant="amber" className="ml-1.5 px-1.5 py-0 text-[10px]">
+                            Edited
+                          </Badge>
+                        )}
+                      </td>
+                      <td className="p-3 text-xs">
+                        <Badge variant="neutral">{entry.method}</Badge>
+                      </td>
+                      <td className="p-3 text-xs text-muted-foreground">
+                        {cleanNotes || "—"}
+                      </td>
+                      <td className="p-3 text-right">
+                        <div className="flex justify-end gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() =>
+                              setEditingRow({
+                                entry,
+                                payment,
+                                sub,
+                                fallbackSlot,
+                              })
+                            }
+                          >
+                            <Edit3 className="h-3.5 w-3.5" /> Edit
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant={snapshot ? "secondary" : "danger"}
+                            onClick={() =>
+                              setUndoRow({
+                                entry,
+                                payment,
+                                sub,
+                                hasSnapshot: Boolean(snapshot),
+                              })
+                            }
+                          >
+                            <Undo2 className="h-3.5 w-3.5" />{" "}
+                            {snapshot ? "Undo Edit" : "Undo / Reverse"}
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+
+      {editingRow && (
+        <EditPaymentEntryModal
+          data={data}
+          client={client}
+          entry={editingRow.entry}
+          payment={editingRow.payment}
+          sub={editingRow.sub}
+          fallbackSlot={editingRow.fallbackSlot}
+          onClose={() => setEditingRow(null)}
+        />
+      )}
+
+      <Modal
+        open={Boolean(undoRow)}
+        onClose={() => setUndoRow(null)}
+        title={
+          undoRow?.hasSnapshot
+            ? "Undo Last Edit on Payment?"
+            : "Undo / Reverse Payment Entry?"
+        }
+        subtitle={
+          undoRow?.hasSnapshot
+            ? `Restores ${undoRow.entry.txn_id} back to its previous recorded amount, date & notes.`
+            : `Removes accidental entry ${undoRow?.entry.txn_id} (${rupee(undoRow?.entry.amount ?? 0)}) and recalculates Lifetime Paid, Balance, and 70/30 splits.`
+        }
+      >
+        <div className="flex justify-end gap-2 pt-2">
+          <Button variant="outline" onClick={() => setUndoRow(null)}>
+            Cancel
+          </Button>
+          <Button
+            variant={undoRow?.hasSnapshot ? "primary" : "danger"}
+            disabled={busy}
+            onClick={confirmUndo}
+          >
+            {undoRow?.hasSnapshot ? "Confirm Undo Edit" : "Reverse Entry"}
+          </Button>
+        </div>
+      </Modal>
+    </div>
+  );
+}
+
+function EditPaymentEntryModal({
+  data,
+  client,
+  entry,
+  payment,
+  sub,
+  fallbackSlot,
+  onClose,
+}: {
+  data: TfbData;
+  client: ClientRecord;
+  entry: PaymentEntryRecord;
+  payment: PaymentRecord;
+  sub?: SubscriptionRecord;
+  fallbackSlot: string;
+  onClose: () => void;
+}) {
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState(false);
+
+  const parsed = parsePaymentEntryNotes(entry.notes, fallbackSlot);
+  const [amount, setAmount] = useState<number>(entry.amount);
+  const [paidOn, setPaidOn] = useState<string>(entry.paid_on);
+  const [mealSlot, setMealSlot] = useState<string>(parsed.mealSlot);
+  const [method, setMethod] = useState<string>(entry.method);
+  const [notes, setNotes] = useState<string>(parsed.cleanNotes);
+
+  async function handleSave(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const encodedNotes = encodePaymentEntryNotes(
+        mealSlot,
+        notes,
+        fallbackSlot
+      );
+      await editPaymentEntry({
+        client,
+        entry,
+        payment,
+        sub,
+        settings: data.settings,
+        amount,
+        paidOn,
+        method,
+        notes: encodedNotes,
+      });
+      await qc.invalidateQueries({ queryKey: ["tfb-data"] });
+      toast.success(
+        `Updated ${entry.txn_id} & recalculated 70/30, Product, Delivery & Profit!`
+      );
+      onClose();
+    } catch (err: any) {
+      toast.error(err.message || "Failed to update payment entry");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`Edit Payment Entry: ${entry.txn_id}`}
+      subtitle={`Saving recalculates ${client.name}'s Lifetime Paid, Balance, and all dashboard splits`}
+    >
+      <form onSubmit={handleSave} className="space-y-3 text-sm">
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Amount (₹) *
+            </label>
+            <input
+              type="number"
+              step="0.01"
+              min={0}
+              value={amount}
+              onChange={(e) => setAmount(Number(e.target.value) || 0)}
+              required
+              className="mt-1 w-full rounded-xl border px-3 py-2 font-bold text-emerald-700"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Payment Date *
+            </label>
+            <input
+              type="date"
+              value={paidOn}
+              onChange={(e) => setPaidOn(e.target.value)}
+              required
+              className="mt-1 w-full rounded-xl border px-3 py-2"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Plan / Meal Slot
+            </label>
+            <input
+              value={mealSlot}
+              onChange={(e) => setMealSlot(e.target.value)}
+              placeholder="e.g. Package · Breakfast, Lunch, Dinner"
+              className="mt-1 w-full rounded-xl border px-3 py-2"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Payment Mode
+            </label>
+            <select
+              value={method}
+              onChange={(e) => setMethod(e.target.value)}
+              className="mt-1 w-full rounded-xl border bg-card px-3 py-2"
+            >
+              {PAYMENT_METHODS.map((pm) => (
+                <option key={pm} value={pm}>
+                  {pm}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label className="text-xs font-semibold text-muted-foreground">
+            Notes
+          </label>
+          <input
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            placeholder="Payment note"
+            className="mt-1 w-full rounded-xl border px-3 py-2"
+          />
+        </div>
+
+        <div className="flex justify-end gap-2 pt-2">
+          <Button type="button" variant="outline" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={busy}>
+            Save &amp; Recalculate Split
+          </Button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+function DeleteClientModal({
+  client,
+  onClose,
+  onDeleted,
+}: {
+  client: ClientRecord;
+  onClose: () => void;
+  onDeleted: () => void;
+}) {
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState(false);
+
+  async function handleConfirmDelete() {
+    setBusy(true);
+    try {
+      await deleteClientPermanently(client);
+      await qc.invalidateQueries({ queryKey: ["tfb-data"] });
+      toast.success(`Permanently deleted ${client.name} (${client.code}).`);
+      onDeleted();
+    } catch (err: any) {
+      toast.error(err.message || "Delete client failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`Delete Client: ${client.name} (${client.code})`}
+      subtitle="Permanent destructive action — cannot be undone"
+    >
+      <div className="space-y-4 text-sm">
+        <div className="rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-rose-950">
+          <p className="font-semibold">
+            Are you sure you want to permanently delete {client.name} and all
+            their associated data?
+          </p>
+          <p className="mt-1 text-xs text-rose-800">
+            This will permanently remove the client record, meal schedules,
+            26-box tracking history, payment records, and remove them from daily
+            Kitchen &amp; Delivery counts.
+          </p>
+        </div>
+
+        <div className="flex justify-end gap-2">
+          <Button variant="outline" onClick={onClose} disabled={busy}>
+            Cancel
+          </Button>
+          <Button
+            variant="danger"
+            onClick={handleConfirmDelete}
+            disabled={busy}
+          >
+            <Trash2 className="h-3.5 w-3.5" /> Permanently Delete Client
           </Button>
         </div>
       </div>

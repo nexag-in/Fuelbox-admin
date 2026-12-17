@@ -11,11 +11,9 @@ import {
   SkipForward,
   UtensilsCrossed,
   Wallet,
-  Warehouse,
 } from "lucide-react";
 import { KitchenShell, type KitchenNavItem } from "@/components/shells/KitchenShell";
 import { AccountExpensePanel } from "@/components/shared/AccountExpensePanel";
-import { InventoryPanel } from "@/components/shared/InventoryPanel";
 import { rupee } from "@/lib/finance";
 import {
   DAYS_OF_WEEK,
@@ -61,7 +59,6 @@ export function KitchenDashboard({ data }: { data: TfbData }) {
     { to: "/kitchen/budget", label: "70% & Stock", icon: Wallet },
     { to: "/kitchen/menu", label: "Menu", icon: UtensilsCrossed },
     { to: "/kitchen/items", label: "Items", icon: Apple },
-    { to: "/kitchen/inventory", label: "Inventory", icon: Warehouse },
   ];
 
   return (
@@ -71,7 +68,6 @@ export function KitchenDashboard({ data }: { data: TfbData }) {
         <Route path="budget" element={<KitchenBudgetAndForecast data={data} />} />
         <Route path="menu" element={<KitchenMenuView data={data} />} />
         <Route path="items" element={<KitchenFoodItemsView data={data} />} />
-        <Route path="inventory" element={<InventoryPanel data={data} />} />
         <Route path="*" element={<Navigate to="/kitchen" replace />} />
       </Routes>
     </KitchenShell>

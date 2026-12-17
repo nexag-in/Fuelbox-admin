@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { calculatePaymentSplit, resolvePaymentSplit } from "../lib/finance";
 import {
+  encodePaymentEntryNotes,
+  getPaymentEntryEditSnapshot,
+  parsePaymentEntryNotes,
+} from "../lib/supabase-data";
+import {
   buildPlanDays,
   carryForwardDate,
   computeEndDate,
@@ -103,5 +108,71 @@ describe("Schedule Carry-Forward & 70/30 Financial Split", () => {
     expect(edited.foodOpenAmount).toBe(3800);
     expect(edited.foodReserveAmount).toBe(1600);
     expect(edited.foodTotalAmount).toBe(5400);
+  });
+
+  it("encodes/parses meal slot notes and reads un-reverted payment edit snapshots", () => {
+    const encoded = encodePaymentEntryNotes(
+      "Package · Lunch, Dinner",
+      "Collected via UPI",
+      "Package · Breakfast, Lunch, Dinner"
+    );
+    expect(encoded).toBe("[Slot: Package · Lunch, Dinner] Collected via UPI");
+    const parsed = parsePaymentEntryNotes(
+      encoded,
+      "Package · Breakfast, Lunch, Dinner"
+    );
+    expect(parsed.mealSlot).toBe("Package · Lunch, Dinner");
+    expect(parsed.cleanNotes).toBe("Collected via UPI");
+
+    const snap = getPaymentEntryEditSnapshot("entry-1", [
+      {
+        id: 2,
+        client_id: "c1",
+        client_code: "TFBC001",
+        actor: "Sales/Admin",
+        action: "Payment Entry Snapshot",
+        entity: "payment_entry_snapshot",
+        entity_id: "entry-1",
+        details: JSON.stringify({
+          prevAmount: 5000,
+          prevPaidOn: "2026-12-10",
+          prevMethod: "Cash",
+          prevNotes: "Initial",
+        }),
+        created_at: "2026-12-17T10:00:00Z",
+      },
+    ]);
+    expect(snap?.prevAmount).toBe(5000);
+
+    const reverted = getPaymentEntryEditSnapshot("entry-1", [
+      {
+        id: 3,
+        client_id: "c1",
+        client_code: "TFBC001",
+        actor: "Sales/Admin",
+        action: "Reverted Edited Payment Entry",
+        entity: "payment_entry_reverted",
+        entity_id: "entry-1",
+        details: "Restored",
+        created_at: "2026-12-17T10:05:00Z",
+      },
+      {
+        id: 2,
+        client_id: "c1",
+        client_code: "TFBC001",
+        actor: "Sales/Admin",
+        action: "Payment Entry Snapshot",
+        entity: "payment_entry_snapshot",
+        entity_id: "entry-1",
+        details: JSON.stringify({
+          prevAmount: 5000,
+          prevPaidOn: "2026-12-10",
+          prevMethod: "Cash",
+          prevNotes: "Initial",
+        }),
+        created_at: "2026-12-17T10:00:00Z",
+      },
+    ]);
+    expect(reverted).toBeNull();
   });
 });
