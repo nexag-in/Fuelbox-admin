@@ -14,6 +14,8 @@ import {
   evaluateDayTargetMatch,
   forecastKeyRawMaterials,
   INGREDIENT_PORTION_CAPS,
+  recalculateEditedMeal,
+  removeEditedMealIngredient,
   resolvePerMealTargets,
   scaleMealToTarget,
 } from "../lib/scaling";
@@ -413,5 +415,34 @@ describe("Scientific BMI, BMR/TDEE, Strict 33.33% Split & Dual-Constraint Scalin
     expect(
       match.cappedIngredients.some((c) => c.name === "Rice" && c.maxQty === 200)
     ).toBe(true);
+  });
+
+  it("recalculates meal macros and costs instantaneously on inline ingredient edits and removals", () => {
+    const monLunch = getMasterMeal("Monday", "lunch");
+    const scaled = scaleMealToTarget(monLunch, { protein: 45, calories: 800 });
+
+    const eggIdx = scaled.ingredients.findIndex((i) => i.name === "Egg");
+    const prevEggQty = scaled.ingredients[eggIdx].scaledQty;
+    const bumpedIngredients = scaled.ingredients.map((i, idx) =>
+      idx === eggIdx ? { ...i, scaledQty: prevEggQty + 1 } : i
+    );
+    const updated = recalculateEditedMeal(scaled, bumpedIngredients, "Custom Egg Chicken Bowl");
+    expect(updated.title).toBe("Custom Egg Chicken Bowl");
+    expect(updated.scaledCost).toBeCloseTo(
+      scaled.scaledCost + scaled.ingredients[eggIdx].unitCost,
+      2
+    );
+    expect(updated.scaledMacros.protein).toBeCloseTo(
+      scaled.scaledMacros.protein + scaled.ingredients[eggIdx].proteinPerUnit,
+      1
+    );
+    expect(updated.scaledMacros.calories).toBe(
+      Math.round(scaled.scaledMacros.calories + scaled.ingredients[eggIdx].caloriesPerUnit)
+    );
+
+    const afterRemove = removeEditedMealIngredient(updated, eggIdx);
+    expect(afterRemove.ingredients.some((i) => i.name === "Egg")).toBe(false);
+    expect(afterRemove.scaledCost).toBeLessThan(updated.scaledCost);
+    expect(afterRemove.scaledMacros.protein).toBeLessThan(updated.scaledMacros.protein);
   });
 });

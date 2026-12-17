@@ -10,8 +10,12 @@ import {
   EyeOff,
   FileText,
   Flame,
+  Minus,
+  Plus,
+  RotateCcw,
   Sparkles,
   Tag,
+  Trash2,
 } from "lucide-react";
 import {
   calculatePaymentSplit,
@@ -41,11 +45,15 @@ import {
   evaluateDayTargetMatch,
   forecastKeyRawMaterials,
   formatIngredientQty,
+  recalculateEditedMeal,
+  removeEditedMealIngredient,
   resolvePerMealTargets,
   type ActivityLevel,
   type DietPreference,
   type Gender,
   type Goal,
+  type ScaledIngredient,
+  type ScaledMeal,
   type TargetMacrosInput,
 } from "@/lib/scaling";
 import { DEFAULT_MEAL_SLOTS, type MealSlot, type Schedule } from "@/lib/schedule";
@@ -174,6 +182,11 @@ export function QuotationGenerator({
   const [expandedDetailDays, setExpandedDetailDays] = useState<
     Record<string, boolean>
   >({});
+  const [editedMealsByKey, setEditedMealsByKey] = useState<
+    Record<string, ScaledMeal>
+  >({});
+  const [addingToMealKey, setAddingToMealKey] = useState<string | null>(null);
+  const [newIngSelection, setNewIngSelection] = useState<string>("Egg");
 
   const perMealTargets = useMemo(
     () =>
@@ -186,7 +199,7 @@ export function QuotationGenerator({
     [selectedMeals, dailyTargets, customizeSplit, customMealTargets]
   );
 
-  const scaledMenu = useMemo(
+  const autoScaledMenu = useMemo(
     () =>
       buildScaledSixDayMenu(
         {
@@ -201,6 +214,82 @@ export function QuotationGenerator({
       ),
     [selectedMeals, dailyTargets, customizeSplit, goal, dietPreference, customMealTargets, data.masterMenu]
   );
+
+  useEffect(() => {
+    setEditedMealsByKey({});
+  }, [autoScaledMenu]);
+
+  const scaledMenu = useMemo(
+    () =>
+      autoScaledMenu.map(
+        (m) => editedMealsByKey[`${m.day}:${m.meal}`] ?? m
+      ),
+    [autoScaledMenu, editedMealsByKey]
+  );
+
+  const knownIngredientCatalog = useMemo(() => {
+    const map = new Map<string, (typeof data.masterMenu)[number]["ingredients"][number]>();
+    for (const meal of data.masterMenu) {
+      for (const ing of meal.ingredients) {
+        if (!map.has(ing.name.toLowerCase())) {
+          map.set(ing.name.toLowerCase(), ing);
+        }
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+  }, [data.masterMenu]);
+
+  function updateInlineMeal(updatedMeal: ScaledMeal) {
+    const key = `${updatedMeal.day}:${updatedMeal.meal}`;
+    setEditedMealsByKey((prev) => ({ ...prev, [key]: updatedMeal }));
+  }
+
+  function resetInlineMeal(day: string, meal: string) {
+    const key = `${day}:${meal}`;
+    setEditedMealsByKey((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  }
+
+  function handleAddIngredientToMeal(mealObj: ScaledMeal, templateName: string) {
+    const matched = knownIngredientCatalog.find(
+      (i) => i.name.toLowerCase() === templateName.trim().toLowerCase()
+    );
+    const newIng: ScaledIngredient = matched
+      ? {
+          ...matched,
+          id: `${mealObj.day.toLowerCase().slice(0, 3)}-${mealObj.meal}-add-${Date.now()}`,
+          qty: 0, // Baseline qty=0 so adding this item adds full macro contribution
+          scaledQty: matched.unit === "included" ? 1 : matched.qty,
+          scaledCost: matched.unit === "included" ? matched.baseCost : matched.baseCost,
+          isScaled: true,
+        }
+      : {
+          id: `${mealObj.day.toLowerCase().slice(0, 3)}-${mealObj.meal}-add-${Date.now()}`,
+          name: templateName.trim() || "Custom Item",
+          qty: 0,
+          scaledQty: 50,
+          unit: "g",
+          unitCost: 0.4,
+          costLabel: "₹40/100g",
+          baseCost: 0,
+          scaledCost: 20,
+          macroRole: "fixed",
+          proteinPerUnit: 0,
+          carbsPerUnit: 0,
+          fiberPerUnit: 0,
+          fatPerUnit: 0,
+          caloriesPerUnit: 0,
+          isScaled: true,
+        };
+    updateInlineMeal(
+      recalculateEditedMeal(mealObj, [...mealObj.ingredients, newIng])
+    );
+    setAddingToMealKey(null);
+  }
 
   const pricing = useMemo(
     () =>
@@ -1164,48 +1253,341 @@ export function QuotationGenerator({
                 </p>
               </div>
 
-              <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <span className="font-semibold text-foreground">
+                    6-Day Inline Editable Menu
+                  </span>
+                  <span>
+                    · Adjust dishes or ingredient counts below — macros, food cost, quote price &amp; stickers update live.
+                  </span>
+                </div>
+                {Object.keys(editedMealsByKey).length > 0 && (
+                  <div className="flex items-center gap-2">
+                    <Badge variant="amber">
+                      {Object.keys(editedMealsByKey).length} Meal(s) Edited
+                    </Badge>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      type="button"
+                      onClick={() => setEditedMealsByKey({})}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" /> Reset All Meals
+                    </Button>
+                  </div>
+                )}
+              </div>
+
+              <div className="grid gap-4 lg:grid-cols-2">
                 {(schedule === "mon_to_fri"
                   ? DAYS_OF_WEEK.slice(0, 5)
                   : DAYS_OF_WEEK
                 ).map((day) => {
                   const meals = scaledMenu.filter((m) => m.day === day);
+                  const dayP =
+                    Math.round(
+                      meals.reduce((s, m) => s + m.scaledMacros.protein, 0) * 10
+                    ) / 10;
+                  const dayC =
+                    Math.round(
+                      meals.reduce((s, m) => s + m.scaledMacros.carbs, 0) * 10
+                    ) / 10;
+                  const dayF =
+                    Math.round(
+                      meals.reduce((s, m) => s + m.scaledMacros.fat, 0) * 10
+                    ) / 10;
+                  const dayFib =
+                    Math.round(
+                      meals.reduce((s, m) => s + m.scaledMacros.fiber, 0) * 10
+                    ) / 10;
+                  const dayCal = Math.round(
+                    meals.reduce((s, m) => s + m.scaledMacros.calories, 0)
+                  );
+
                   return (
-                    <div key={day} className="rounded-xl border p-3.5">
-                      <div className="mb-2 flex items-center justify-between border-b pb-1.5">
-                        <span className="font-bold text-primary">{day}</span>
-                        <span className="text-xs text-muted-foreground">
-                          {Math.round(
-                            meals.reduce((s, m) => s + m.scaledMacros.protein, 0)
-                          )}
-                          g P ·{" "}
-                          {meals.reduce(
-                            (s, m) => s + m.scaledMacros.calories,
-                            0
-                          )}{" "}
-                          kcal
-                        </span>
+                    <div
+                      key={day}
+                      className="overflow-hidden rounded-2xl border border-primary/20 bg-card shadow-sm"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-primary/15 bg-accent/40 px-4 py-3">
+                        <div className="flex items-center gap-2">
+                          <span className="h-2.5 w-2.5 rounded-full bg-primary" />
+                          <span className="text-sm font-bold text-primary">
+                            {day}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span className="rounded-full bg-primary/15 px-2 py-0.5 font-bold text-primary">
+                            {dayP}g P
+                          </span>
+                          <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-bold text-emerald-800">
+                            {dayCal} kcal
+                          </span>
+                          <span className="rounded-full bg-muted px-2 py-0.5 font-medium text-muted-foreground">
+                            {dayC}g C
+                          </span>
+                          <span className="rounded-full bg-muted px-2 py-0.5 font-medium text-muted-foreground">
+                            {dayF}g F
+                          </span>
+                          <span className="rounded-full bg-muted px-2 py-0.5 font-medium text-muted-foreground">
+                            {dayFib}g Fib
+                          </span>
+                        </div>
                       </div>
-                      <div className="space-y-2.5">
-                        {meals.map((m) => (
-                          <div key={m.meal} className="text-xs">
-                            <div className="font-semibold">
-                              {m.mealLabel}: {m.title}
+
+                      <div className="space-y-3 p-3.5">
+                        {meals.map((m) => {
+                          const mealKey = `${m.day}:${m.meal}`;
+                          const isMealEdited = Boolean(editedMealsByKey[mealKey]);
+
+                          return (
+                            <div
+                              key={m.meal}
+                              className={`space-y-2.5 rounded-xl border p-3 transition ${
+                                isMealEdited
+                                  ? "border-primary/40 bg-accent/20"
+                                  : "border-border/80 bg-muted/20"
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex min-w-0 flex-1 items-center gap-2">
+                                  <span className="shrink-0 rounded-lg bg-primary px-2 py-0.5 text-[11px] font-bold text-primary-foreground">
+                                    {m.mealLabel}
+                                  </span>
+                                  <input
+                                    type="text"
+                                    value={m.title}
+                                    onChange={(e) =>
+                                      updateInlineMeal(
+                                        recalculateEditedMeal(
+                                          m,
+                                          m.ingredients,
+                                          e.target.value
+                                        )
+                                      )
+                                    }
+                                    aria-label={`${day} ${m.mealLabel} dish title`}
+                                    className="min-w-0 flex-1 rounded-lg border border-transparent bg-transparent px-2 py-1 text-xs font-bold text-foreground transition hover:border-border focus:border-primary focus:bg-card focus:outline-none"
+                                  />
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  <span className="rounded-md bg-card px-2 py-0.5 text-[11px] font-semibold text-muted-foreground ring-1 ring-border/70">
+                                    {rupee(m.scaledCost)}
+                                  </span>
+                                  {isMealEdited && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        resetInlineMeal(m.day, m.meal)
+                                      }
+                                      className="inline-flex items-center gap-1 rounded-md border border-primary/30 bg-card px-2 py-0.5 text-[11px] font-semibold text-primary hover:bg-primary/10"
+                                      title="Reset meal to auto-generated baseline"
+                                    >
+                                      <RotateCcw className="h-3 w-3" /> Reset
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* Crisp Meal Macro Pills */}
+                              <div className="flex flex-wrap gap-1.5 text-[11px]">
+                                <span className="rounded-md bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-800 ring-1 ring-emerald-200/80">
+                                  Protein: {m.scaledMacros.protein}g
+                                </span>
+                                <span className="rounded-md bg-primary/10 px-2 py-0.5 font-semibold text-primary ring-1 ring-primary/20">
+                                  Calories: {m.scaledMacros.calories} kcal
+                                </span>
+                                <span className="rounded-md bg-card px-2 py-0.5 font-medium text-muted-foreground ring-1 ring-border/70">
+                                  Carbs: {m.scaledMacros.carbs}g
+                                </span>
+                                <span className="rounded-md bg-card px-2 py-0.5 font-medium text-muted-foreground ring-1 ring-border/70">
+                                  Fat: {m.scaledMacros.fat}g
+                                </span>
+                                <span className="rounded-md bg-card px-2 py-0.5 font-medium text-muted-foreground ring-1 ring-border/70">
+                                  Fiber: {m.scaledMacros.fiber}g
+                                </span>
+                              </div>
+
+                              {/* Inline Ingredient Rows with Steppers */}
+                              <div className="space-y-1.5">
+                                {m.ingredients.map((ing, idx) => {
+                                  const step = ing.unit === "pcs" ? 1 : 5;
+                                  return (
+                                    <div
+                                      key={ing.id}
+                                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-card px-2.5 py-1.5 text-xs ring-1 ring-border/60"
+                                    >
+                                      <input
+                                        type="text"
+                                        value={ing.name}
+                                        onChange={(e) => {
+                                          const next = m.ingredients.map(
+                                            (it, i) =>
+                                              i === idx
+                                                ? { ...it, name: e.target.value }
+                                                : it
+                                          );
+                                          updateInlineMeal(
+                                            recalculateEditedMeal(m, next)
+                                          );
+                                        }}
+                                        className="min-w-[120px] flex-1 rounded border border-transparent bg-transparent px-1 py-0.5 text-xs font-medium text-foreground hover:border-border focus:border-primary focus:outline-none"
+                                      />
+
+                                      <div className="flex items-center gap-1.5">
+                                        {ing.unit === "included" ? (
+                                          <span className="rounded-md bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+                                            Included
+                                          </span>
+                                        ) : (
+                                          <div className="flex items-center rounded-lg border bg-background">
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                const nextQty = Math.max(
+                                                  0,
+                                                  ing.scaledQty - step
+                                                );
+                                                const next = m.ingredients.map(
+                                                  (it, i) =>
+                                                    i === idx
+                                                      ? {
+                                                          ...it,
+                                                          scaledQty: nextQty,
+                                                        }
+                                                      : it
+                                                );
+                                                updateInlineMeal(
+                                                  recalculateEditedMeal(m, next)
+                                                );
+                                              }}
+                                              className="px-1.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                                              title={`Decrease by ${step}${ing.unit}`}
+                                            >
+                                              <Minus className="h-3 w-3" />
+                                            </button>
+                                            <input
+                                              type="number"
+                                              min={0}
+                                              step={step}
+                                              value={ing.scaledQty}
+                                              onChange={(e) => {
+                                                const nextQty = Math.max(
+                                                  0,
+                                                  Number(e.target.value) || 0
+                                                );
+                                                const next = m.ingredients.map(
+                                                  (it, i) =>
+                                                    i === idx
+                                                      ? {
+                                                          ...it,
+                                                          scaledQty: nextQty,
+                                                        }
+                                                      : it
+                                                );
+                                                updateInlineMeal(
+                                                  recalculateEditedMeal(m, next)
+                                                );
+                                              }}
+                                              className="w-12 bg-transparent text-center text-xs font-bold text-primary focus:outline-none"
+                                            />
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                const nextQty =
+                                                  ing.scaledQty + step;
+                                                const next = m.ingredients.map(
+                                                  (it, i) =>
+                                                    i === idx
+                                                      ? {
+                                                          ...it,
+                                                          scaledQty: nextQty,
+                                                        }
+                                                      : it
+                                                );
+                                                updateInlineMeal(
+                                                  recalculateEditedMeal(m, next)
+                                                );
+                                              }}
+                                              className="px-1.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                                              title={`Increase by ${step}${ing.unit}`}
+                                            >
+                                              <Plus className="h-3 w-3" />
+                                            </button>
+                                            <span className="border-l px-1.5 text-[10px] font-medium text-muted-foreground">
+                                              {ing.unit}
+                                            </span>
+                                          </div>
+                                        )}
+
+                                        <button
+                                          type="button"
+                                          disabled={m.ingredients.length <= 1}
+                                          onClick={() =>
+                                            updateInlineMeal(
+                                              removeEditedMealIngredient(m, idx)
+                                            )
+                                          }
+                                          className="rounded p-1 text-muted-foreground hover:bg-rose-50 hover:text-rose-600 disabled:opacity-30"
+                                          title="Remove ingredient"
+                                        >
+                                          <Trash2 className="h-3 w-3" />
+                                        </button>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+
+                                {addingToMealKey === mealKey ? (
+                                  <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-dashed border-primary/40 bg-card p-1.5 text-xs">
+                                    <select
+                                      value={newIngSelection}
+                                      onChange={(e) =>
+                                        setNewIngSelection(e.target.value)
+                                      }
+                                      className="flex-1 rounded-md border bg-background px-2 py-1 text-xs"
+                                    >
+                                      {knownIngredientCatalog.map((item) => (
+                                        <option key={item.name} value={item.name}>
+                                          {item.name} ({item.costLabel})
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <Button
+                                      size="sm"
+                                      type="button"
+                                      onClick={() =>
+                                        handleAddIngredientToMeal(
+                                          m,
+                                          newIngSelection
+                                        )
+                                      }
+                                    >
+                                      Add
+                                    </Button>
+                                    <Button
+                                      size="sm"
+                                      variant="outline"
+                                      type="button"
+                                      onClick={() => setAddingToMealKey(null)}
+                                    >
+                                      Cancel
+                                    </Button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setAddingToMealKey(mealKey)}
+                                    className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-primary hover:bg-primary/10"
+                                  >
+                                    <Plus className="h-3 w-3" /> Add Ingredient
+                                  </button>
+                                )}
+                              </div>
                             </div>
-                            <div className="text-[11px] text-muted-foreground">
-                              P: {m.scaledMacros.protein}g · C: {m.scaledMacros.carbs}g
-                              · F: {m.scaledMacros.fat}g · {m.scaledMacros.calories} kcal
-                            </div>
-                            <div className="mt-0.5 text-[11px] text-foreground/80">
-                              {m.ingredients
-                                .map(
-                                  (i) =>
-                                    `${i.name} (${formatIngredientQty(i.scaledQty, i.unit)})`
-                                )
-                                .join(", ")}
-                            </div>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </div>
                   );
