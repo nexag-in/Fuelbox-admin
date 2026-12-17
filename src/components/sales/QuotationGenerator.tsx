@@ -1,0 +1,1521 @@
+import React, { useEffect, useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import {
+  Calculator,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  Eye,
+  EyeOff,
+  FileText,
+  Flame,
+  Sparkles,
+  Tag,
+} from "lucide-react";
+import {
+  calculatePaymentSplit,
+  defaultProfitPerBox,
+  rupee,
+  type CustomAllocationOverride,
+} from "@/lib/finance";
+import {
+  EditableAllocationPreview,
+  sumAllocation,
+} from "@/components/shared/EditableAllocationPreview";
+import {
+  DAYS_OF_WEEK,
+  MEAL_LABEL_MAP,
+  type MealType,
+} from "@/lib/master-menu";
+import {
+  downloadClientQuotationPdf,
+  downloadCustomerStickersPdf,
+} from "@/lib/pdf-export";
+import {
+  ACTIVITY_OPTIONS,
+  buildScaledSixDayMenu,
+  calculateOneMonthWeightProjection,
+  calculateScaledPricing,
+  calculateScientificNutrition,
+  evaluateDayTargetMatch,
+  forecastKeyRawMaterials,
+  formatIngredientQty,
+  resolvePerMealTargets,
+  type ActivityLevel,
+  type DietPreference,
+  type Gender,
+  type Goal,
+  type TargetMacrosInput,
+} from "@/lib/scaling";
+import { DEFAULT_MEAL_SLOTS, type MealSlot, type Schedule } from "@/lib/schedule";
+import { createEnquiry, type TfbData } from "@/lib/supabase-data";
+import { Badge, Button, Card } from "../ui";
+
+const LEAD_SOURCES = [
+  "Direct TFB Website",
+  "Instagram",
+  "Poster",
+  "Gym",
+  "Reference",
+] as const;
+
+export function QuotationGenerator({
+  data,
+  onSaved,
+}: {
+  data: TfbData;
+  onSaved?: () => void;
+}) {
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState(false);
+
+  // Lead & Body Metrics
+  const [name, setName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [address, setAddress] = useState("");
+  const [heightCm, setHeightCm] = useState<number>(170);
+  const [weightKg, setWeightKg] = useState<number>(72);
+  const [ageInput, setAgeInput] = useState<string>("");
+  const [gender, setGender] = useState<Gender>("Male");
+  const [goal, setGoal] = useState<Goal>("Weight Loss");
+  const [dietPreference, setDietPreference] = useState<DietPreference>("Non-Veg");
+  const [activity, setActivity] = useState<ActivityLevel>(
+    "Gym / Moderately Active (3–5 days/wk)"
+  );
+  const [leadSource, setLeadSource] = useState<string>("Direct TFB Website");
+  const [leadSourceDetail, setLeadSourceDetail] = useState("");
+
+  const effectiveAge = ageInput.trim() ? Number(ageInput) || 25 : 25;
+
+  // Nutrition & Manual Override (Scientific BMI -> Mifflin-St Jeor BMR -> TDEE -> Macros)
+  const scientific = useMemo(
+    () =>
+      calculateScientificNutrition({
+        heightCm,
+        weightKg,
+        age: effectiveAge,
+        gender,
+        goal,
+        activity,
+      }),
+    [heightCm, weightKg, effectiveAge, gender, goal, activity]
+  );
+  const autoMacros: TargetMacrosInput = useMemo(
+    () => ({
+      protein: scientific.protein,
+      carbs: scientific.carbs,
+      fat: scientific.fat,
+      fiber: scientific.fiber,
+      calories: scientific.calories,
+    }),
+    [scientific]
+  );
+  const [manualMacros, setManualMacros] = useState<TargetMacrosInput | null>(null);
+  const dailyTargets = manualMacros ?? autoMacros;
+
+  const weightProjection = useMemo(
+    () =>
+      calculateOneMonthWeightProjection({
+        targetCalories: dailyTargets.calories,
+        tdee: scientific.tdee,
+        goal,
+        projectionDays: 30,
+      }),
+    [dailyTargets.calories, scientific.tdee, goal]
+  );
+
+  // Meal Selection & Customize Toggle
+  const [selectedMeals, setSelectedMeals] = useState<MealType[]>([
+    "breakfast",
+    "lunch",
+    "dinner",
+  ]);
+  const [mealTimes, setMealTimes] = useState<Record<MealType, string>>({
+    breakfast: DEFAULT_MEAL_SLOTS.Breakfast,
+    lunch: DEFAULT_MEAL_SLOTS.Lunch,
+    dinner: DEFAULT_MEAL_SLOTS.Dinner,
+  });
+  const [customizeSplit, setCustomizeSplit] = useState(false);
+  const [customMealTargets, setCustomMealTargets] = useState<
+    Partial<Record<MealType, Partial<TargetMacrosInput>>>
+  >({});
+
+  // Plan & Duration
+  const [planType, setPlanType] = useState<"trial" | "package">("package");
+  const [durationDays, setDurationDays] = useState<number>(26);
+  const [schedule, setSchedule] = useState<Schedule>("mon_to_sat");
+
+  // Internal Pricing Controls (hidden from client view)
+  const [productPerBox, setProductPerBox] = useState<number>(
+    data.settings.productPerBox
+  );
+  const [deliveryPerBox, setDeliveryPerBox] = useState<number>(
+    data.settings.deliveryPerBox
+  );
+  const [profitPerBoxOverride, setProfitPerBoxOverride] = useState<number | null>(
+    null
+  );
+  const profitPerBox =
+    profitPerBoxOverride ??
+    defaultProfitPerBox(selectedMeals.length, data.settings);
+
+  const [discountType, setDiscountType] = useState<"none" | "percent" | "flat">(
+    "none"
+  );
+  const [discountValue, setDiscountValue] = useState<number>(0);
+
+  const [showPreview, setShowPreview] = useState(false);
+  const [previewMode, setPreviewMode] = useState<"client" | "internal" | "stickers">(
+    "client"
+  );
+  const [customAllocation, setCustomAllocation] =
+    useState<CustomAllocationOverride | null>(null);
+  const [expandedDetailDays, setExpandedDetailDays] = useState<
+    Record<string, boolean>
+  >({});
+
+  const perMealTargets = useMemo(
+    () =>
+      resolvePerMealTargets({
+        selectedMeals,
+        dailyTarget: dailyTargets,
+        customize: customizeSplit,
+        customTargets: customMealTargets,
+      }),
+    [selectedMeals, dailyTargets, customizeSplit, customMealTargets]
+  );
+
+  const scaledMenu = useMemo(
+    () =>
+      buildScaledSixDayMenu(
+        {
+          selectedMeals,
+          dailyTarget: dailyTargets,
+          customize: customizeSplit,
+          goal,
+          dietPreference,
+          customTargets: customMealTargets,
+        },
+        data.masterMenu
+      ),
+    [selectedMeals, dailyTargets, customizeSplit, goal, dietPreference, customMealTargets, data.masterMenu]
+  );
+
+  const pricing = useMemo(
+    () =>
+      calculateScaledPricing({
+        scaledMenu,
+        selectedMeals,
+        durationDays,
+        schedule,
+        productPerBox,
+        profitPerBox,
+        deliveryPerBox,
+        discountType,
+        discountValue,
+      }),
+    [
+      scaledMenu,
+      selectedMeals,
+      durationDays,
+      schedule,
+      productPerBox,
+      profitPerBox,
+      deliveryPerBox,
+      discountType,
+      discountValue,
+    ]
+  );
+
+  const rawForecast = useMemo(
+    () =>
+      forecastKeyRawMaterials({
+        scaledMenu,
+        selectedMeals,
+        durationDays,
+        schedule,
+      }),
+    [scaledMenu, selectedMeals, durationDays, schedule]
+  );
+
+  const autoAllocationPreview = useMemo(
+    () =>
+      calculatePaymentSplit({
+        amountPaid: pricing.finalTotal,
+        totalBoxes: pricing.totalBoxes,
+        productRate: productPerBox,
+        deliveryRate: deliveryPerBox,
+        profitRate: profitPerBox,
+        foodOpenPct: data.settings.foodOpenPct,
+        foodReservePct: data.settings.foodReservePct,
+      }),
+    [
+      pricing.finalTotal,
+      pricing.totalBoxes,
+      productPerBox,
+      deliveryPerBox,
+      profitPerBox,
+      data.settings.foodOpenPct,
+      data.settings.foodReservePct,
+    ]
+  );
+
+  useEffect(() => {
+    setCustomAllocation(null);
+  }, [pricing.finalTotal, pricing.totalBoxes]);
+
+  function toggleMeal(meal: MealType) {
+    setSelectedMeals((prev) => {
+      if (prev.includes(meal)) {
+        if (prev.length === 1) {
+          toast.error("Select at least 1 meal slot.");
+          return prev;
+        }
+        return prev.filter((m) => m !== meal);
+      }
+      return (["breakfast", "lunch", "dinner"] as MealType[]).filter(
+        (m) => m === meal || prev.includes(m)
+      );
+    });
+  }
+
+  function handlePlanTypeChange(nextType: "trial" | "package") {
+    setPlanType(nextType);
+    if (nextType === "trial") {
+      setDurationDays(5);
+      setSchedule("mon_to_fri");
+    } else {
+      setDurationDays(26);
+      setSchedule("mon_to_sat");
+    }
+  }
+
+  function buildMealSlots(): MealSlot[] {
+    return selectedMeals.map((m) => ({
+      meal: MEAL_LABEL_MAP[m],
+      time: mealTimes[m],
+    }));
+  }
+
+  function handleCreateQuotationPreview() {
+    if (!name.trim() || !phone.trim()) {
+      toast.error("Please enter Customer Name and Phone Number first.");
+      return;
+    }
+    setShowPreview(true);
+    setPreviewMode("client");
+    toast.success("Quotation & 6-Day Scaled Menu preview generated.");
+  }
+
+  async function handleFinalQuotationAndDownload(alsoStickers = false) {
+    if (!name.trim() || !phone.trim()) {
+      toast.error("Customer Name and Phone Number are required.");
+      return;
+    }
+    if (
+      customAllocation &&
+      Math.abs(sumAllocation(customAllocation) - pricing.finalTotal) > 1
+    ) {
+      toast.error(
+        `Dashboard Allocation Preview total (${rupee(sumAllocation(customAllocation))}) must match Overall Price (${rupee(pricing.finalTotal)}). Click "Split Remaining to Food" or reset.`
+      );
+      return;
+    }
+    setBusy(true);
+    const mealSlots = buildMealSlots();
+    try {
+      await createEnquiry({
+        name: name.trim(),
+        phone: phone.trim(),
+        address: address.trim(),
+        heightCm,
+        weightKg,
+        goal,
+        activity,
+        leadSource,
+        leadSourceDetail:
+          leadSource === "Gym" || leadSource === "Reference"
+            ? leadSourceDetail.trim()
+            : "",
+        targetProtein: dailyTargets.protein,
+        targetCarbs: dailyTargets.carbs,
+        targetFat: dailyTargets.fat,
+        targetFiber: dailyTargets.fiber,
+        targetCalories: dailyTargets.calories,
+        splitMode: selectedMeals.length === 3 && !customizeSplit ? "equal_33" : "custom",
+        customMealTargets: {
+          ...customMealTargets,
+          dietPreference,
+          ...(customAllocation ? { customAllocation } : {}),
+        },
+        planType,
+        durationDays,
+        schedule,
+        meals: mealSlots,
+        scaledMenu,
+        avgFoodPerBox: pricing.avgFoodPerBox,
+        productCostPerBox: productPerBox,
+        profitPerBox,
+        deliveryCostPerBox: deliveryPerBox,
+        discountType,
+        discountValue,
+        discountAmount: pricing.discountAmount,
+        finalTotalPrice: pricing.finalTotal,
+      });
+
+      await qc.invalidateQueries({ queryKey: ["tfb-data"] });
+
+      const discountLabel =
+        discountType === "percent" && discountValue > 0
+          ? `${discountValue}%`
+          : discountType === "flat" && discountValue > 0
+            ? "Flat"
+            : undefined;
+
+      downloadClientQuotationPdf({
+        customerName: name.trim(),
+        phone: phone.trim(),
+        goal,
+        dietPreference,
+        planType,
+        durationDays,
+        schedule,
+        meals: mealSlots,
+        scaledMenu,
+        subtotal: pricing.subtotal,
+        discountAmount: pricing.discountAmount,
+        discountLabel,
+        finalTotalPrice: pricing.finalTotal,
+        dailyTargets,
+        weightProjection,
+      });
+
+      if (alsoStickers) {
+        downloadCustomerStickersPdf({
+          customerName: name.trim(),
+          phone: phone.trim(),
+          scaledMenu,
+        });
+      }
+
+      toast.success(
+        `Saved to Supabase Enquiries & downloaded "The Fuel Box - ${name.trim()} Quotation.pdf"`
+      );
+      onSaved?.();
+    } catch (e: any) {
+      toast.error(e.message || "Failed to save quotation");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="grid gap-6 xl:grid-cols-12">
+        <div className="space-y-5 xl:col-span-7">
+          <Card className="p-5 shadow-card">
+            <div className="mb-4 flex items-center justify-between">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-widest text-primary">
+                  Step 1
+                </p>
+                <h2 className="text-lg font-bold">New Client / Enquiry</h2>
+              </div>
+              <Badge variant="green">Lead Entry</Badge>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground">
+                  Customer Name *
+                </label>
+                <input
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="Full Name"
+                  className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm focus:ring-2 focus:ring-ring focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground">
+                  Phone Number *
+                </label>
+                <input
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  placeholder="10-digit mobile"
+                  className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm focus:ring-2 focus:ring-ring focus:outline-none"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="text-xs font-semibold text-muted-foreground">
+                  Delivery Address
+                </label>
+                <input
+                  value={address}
+                  onChange={(e) => setAddress(e.target.value)}
+                  placeholder="Flat / Street / Area"
+                  className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm focus:ring-2 focus:ring-ring focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="mt-4 grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground">
+                  Height (cm)
+                </label>
+                <input
+                  type="number"
+                  value={heightCm}
+                  onChange={(e) => setHeightCm(Number(e.target.value))}
+                  className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground">
+                  Weight (kg)
+                </label>
+                <input
+                  type="number"
+                  value={weightKg}
+                  onChange={(e) => setWeightKg(Number(e.target.value))}
+                  className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground">
+                  Age (Opt · def 25)
+                </label>
+                <input
+                  type="number"
+                  min={14}
+                  max={90}
+                  placeholder="25"
+                  value={ageInput}
+                  onChange={(e) => setAgeInput(e.target.value)}
+                  className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground">
+                  Gender
+                </label>
+                <select
+                  value={gender}
+                  onChange={(e) => setGender(e.target.value as Gender)}
+                  className="mt-1 w-full rounded-xl border bg-card px-2.5 py-2 text-sm"
+                >
+                  <option value="Male">Male</option>
+                  <option value="Female">Female</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground">
+                  Goal
+                </label>
+                <select
+                  value={goal}
+                  onChange={(e) => setGoal(e.target.value as Goal)}
+                  className="mt-1 w-full rounded-xl border bg-card px-2.5 py-2 text-sm"
+                >
+                  <option value="Weight Loss">Weight Loss</option>
+                  <option value="Weight Gain">Weight Gain</option>
+                  <option value="Healthy Meal">Healthy Meal</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground">
+                  Activity
+                </label>
+                <select
+                  value={activity}
+                  onChange={(e) => setActivity(e.target.value as ActivityLevel)}
+                  className="mt-1 w-full rounded-xl border bg-card px-2.5 py-2 text-sm"
+                >
+                  {ACTIVITY_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Scientific BMI & BMR/TDEE Indicator */}
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-muted/40 px-3 py-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge
+                  variant={
+                    scientific.bmiCategory === "Normal"
+                      ? "green"
+                      : scientific.bmiCategory === "Underweight"
+                        ? "blue"
+                        : "amber"
+                  }
+                >
+                  BMI {scientific.bmi} · {scientific.bmiCategory}
+                </Badge>
+                <span className="text-muted-foreground">
+                  Suggested Goal: <strong className="text-foreground">{scientific.suggestedGoal}</strong>
+                </span>
+                <span className="text-muted-foreground">
+                  · BMR: <strong>{scientific.bmr}</strong> kcal · TDEE: <strong>{scientific.tdee}</strong> kcal
+                </span>
+              </div>
+              {goal !== scientific.suggestedGoal && (
+                <button
+                  type="button"
+                  onClick={() => setGoal(scientific.suggestedGoal)}
+                  className="font-semibold text-primary hover:underline"
+                >
+                  Apply {scientific.suggestedGoal}
+                </button>
+              )}
+            </div>
+
+            <div className="mt-4 grid gap-3 sm:grid-cols-3">
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground">
+                  Diet Preference *
+                </label>
+                <select
+                  value={dietPreference}
+                  onChange={(e) =>
+                    setDietPreference(e.target.value as DietPreference)
+                  }
+                  className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm font-semibold text-primary"
+                >
+                  <option value="Pure Veg">Pure Veg</option>
+                  <option value="Eggetarian">Eggetarian (Veg + Egg)</option>
+                  <option value="Non-Veg">Non-Veg</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground">
+                  Lead Source
+                </label>
+                <select
+                  value={leadSource}
+                  onChange={(e) => setLeadSource(e.target.value)}
+                  className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm"
+                >
+                  {LEAD_SOURCES.map((src) => (
+                    <option key={src} value={src}>
+                      {src}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {(leadSource === "Gym" || leadSource === "Reference") && (
+                <div>
+                  <label className="text-xs font-semibold text-muted-foreground">
+                    {leadSource === "Gym"
+                      ? "Gym Name (Optional)"
+                      : "Referrer Name (Optional)"}
+                  </label>
+                  <input
+                    value={leadSourceDetail}
+                    onChange={(e) => setLeadSourceDetail(e.target.value)}
+                    placeholder={
+                      leadSource === "Gym" ? "Enter Gym Name" : "Enter Referrer Name"
+                    }
+                    className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm"
+                  />
+                </div>
+              )}
+            </div>
+          </Card>
+
+          <Card className="p-5 shadow-card">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-widest text-primary">
+                  Step 2
+                </p>
+                <h2 className="text-lg font-bold">
+                  Nutrition Target, 33.33% Split & Meal Slots
+                </h2>
+              </div>
+              <div className="flex items-center gap-2">
+                {manualMacros && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setManualMacros(null)}
+                  >
+                    Reset Auto
+                  </Button>
+                )}
+                <Badge variant="blue">
+                  <Flame className="h-3 w-3" /> {dailyTargets.calories} kcal
+                </Badge>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+              {(
+                [
+                  ["protein", "Protein (g)"],
+                  ["carbs", "Carbs (g)"],
+                  ["fat", "Fat (g)"],
+                  ["fiber", "Fiber (g)"],
+                  ["calories", "Calories"],
+                ] as const
+              ).map(([key, label]) => (
+                <div key={key}>
+                  <label className="text-[11px] font-semibold text-muted-foreground">
+                    {label}
+                  </label>
+                  <input
+                    type="number"
+                    value={dailyTargets[key]}
+                    onChange={(e) => {
+                      const val = Number(e.target.value) || 0;
+                      setManualMacros({
+                        ...dailyTargets,
+                        [key]: val,
+                      });
+                    }}
+                    className="mt-1 w-full rounded-xl border bg-card px-2.5 py-1.5 text-sm font-semibold"
+                  />
+                </div>
+              ))}
+            </div>
+
+            {/* 1-Month Estimated Weight Projection Card */}
+            <div className="mt-4 rounded-xl border border-primary/25 bg-accent/40 p-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-primary">
+                  Estimated 1-Month Projection ({weightProjection.dailyCalorieDiff >= 0 ? "+" : ""}
+                  {weightProjection.dailyCalorieDiff} kcal/day)
+                </span>
+                <Badge variant="green">Assumption / Estimate</Badge>
+              </div>
+              <div className="mt-1 text-sm font-bold text-foreground">
+                {weightProjection.summaryText}
+              </div>
+              <div className="mt-0.5 text-[11px] text-muted-foreground">
+                {weightProjection.disclaimer}
+              </div>
+            </div>
+
+            <div className="mt-5 grid gap-4 border-t pt-4 sm:grid-cols-2">
+              <div>
+                <div className="mb-2 flex items-center justify-between">
+                  <label className="text-xs font-semibold text-muted-foreground">
+                    Meal Slots & Delivery Times
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-primary">
+                    <input
+                      type="checkbox"
+                      checked={customizeSplit}
+                      onChange={(e) => setCustomizeSplit(e.target.checked)}
+                    />
+                    Customize
+                  </label>
+                </div>
+                <div className="space-y-2">
+                  {(["breakfast", "lunch", "dinner"] as MealType[]).map((m) => {
+                    const checked = selectedMeals.includes(m);
+                    return (
+                      <div
+                        key={m}
+                        className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2"
+                      >
+                        <label className="flex cursor-pointer items-center gap-2 text-sm font-semibold">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleMeal(m)}
+                          />
+                          {MEAL_LABEL_MAP[m]}
+                        </label>
+                        <input
+                          value={mealTimes[m]}
+                          onChange={(e) =>
+                            setMealTimes({ ...mealTimes, [m]: e.target.value })
+                          }
+                          disabled={!checked}
+                          className="w-24 rounded-lg border px-2 py-1 text-xs disabled:opacity-40"
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                <div>
+                  <label className="text-xs font-semibold text-muted-foreground">
+                    Plan Type
+                  </label>
+                  <div className="mt-1 grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handlePlanTypeChange("trial")}
+                      className={`rounded-xl border py-2 text-sm font-semibold ${
+                        planType === "trial"
+                          ? "border-primary bg-primary text-primary-foreground"
+                          : "bg-card text-foreground"
+                      }`}
+                    >
+                      Trial Plan
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handlePlanTypeChange("package")}
+                      className={`rounded-xl border py-2 text-sm font-semibold ${
+                        planType === "package"
+                          ? "border-primary bg-primary text-primary-foreground"
+                          : "bg-card text-foreground"
+                      }`}
+                    >
+                      Package
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="text-xs font-semibold text-muted-foreground">
+                      Days
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={26}
+                      value={durationDays}
+                      onChange={(e) =>
+                        setDurationDays(
+                          Math.max(1, Math.min(26, Number(e.target.value) || 1))
+                        )
+                      }
+                      className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-semibold text-muted-foreground">
+                      Schedule
+                    </label>
+                    <select
+                      value={schedule}
+                      onChange={(e) => {
+                        const s = e.target.value as Schedule;
+                        setSchedule(s);
+                        if (planType === "package") {
+                          setDurationDays(s === "mon_to_fri" ? 22 : 26);
+                        }
+                      }}
+                      className="mt-1 w-full rounded-xl border bg-card px-2.5 py-2 text-sm"
+                    >
+                      <option value="mon_to_fri">Mon–Fri (22d)</option>
+                      <option value="mon_to_sat">Mon–Sat (26d)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-muted/60 p-3 text-xs">
+                  <div className="font-semibold text-foreground">
+                    {!customizeSplit
+                      ? `Strict 33.33% Per-Meal Split (${selectedMeals.length} meal${selectedMeals.length > 1 ? "s" : ""} = ${Math.round((selectedMeals.length / 3) * 10000) / 100}% of daily target)`
+                      : `Customized Per-Meal Targets (${selectedMeals.length} meal${selectedMeals.length > 1 ? "s" : ""})`}
+                  </div>
+                  <div className="mt-1 flex flex-wrap gap-2 text-muted-foreground">
+                    {selectedMeals.map((m) => (
+                      <span key={m}>
+                        {MEAL_LABEL_MAP[m]}:{" "}
+                        <strong className="text-foreground">
+                          {perMealTargets[m].protein}g P · {perMealTargets[m].calories} kcal
+                        </strong>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {customizeSplit && (
+              <div className="mt-4 rounded-xl border border-dashed bg-accent/40 p-3">
+                <div className="mb-2 text-xs font-bold text-primary">
+                  Custom Per-Meal Macro Assignment
+                </div>
+                <div className="grid gap-3 sm:grid-cols-3">
+                  {selectedMeals.map((m) => (
+                    <div key={m} className="rounded-xl bg-card p-2.5 shadow-xs">
+                      <div className="text-xs font-bold">{MEAL_LABEL_MAP[m]}</div>
+                      <div className="mt-1.5 grid grid-cols-3 gap-1.5">
+                        <div>
+                          <span className="text-[10px] text-muted-foreground">
+                            Protein (g)
+                          </span>
+                          <input
+                            type="number"
+                            value={perMealTargets[m].protein}
+                            onChange={(e) =>
+                              setCustomMealTargets((prev) => ({
+                                ...prev,
+                                [m]: {
+                                  ...prev[m],
+                                  protein: Number(e.target.value) || 0,
+                                },
+                              }))
+                            }
+                            className="w-full rounded-lg border px-2 py-1 text-xs font-semibold"
+                          />
+                        </div>
+                        <div>
+                          <span className="text-[10px] text-muted-foreground">
+                            Carbs (g)
+                          </span>
+                          <input
+                            type="number"
+                            value={perMealTargets[m].carbs}
+                            onChange={(e) =>
+                              setCustomMealTargets((prev) => ({
+                                ...prev,
+                                [m]: {
+                                  ...prev[m],
+                                  carbs: Number(e.target.value) || 0,
+                                },
+                              }))
+                            }
+                            className="w-full rounded-lg border px-2 py-1 text-xs font-semibold"
+                          />
+                        </div>
+                        <div>
+                          <span className="text-[10px] text-muted-foreground">
+                            Calories
+                          </span>
+                          <input
+                            type="number"
+                            value={perMealTargets[m].calories}
+                            onChange={(e) =>
+                              setCustomMealTargets((prev) => ({
+                                ...prev,
+                                [m]: {
+                                  ...prev[m],
+                                  calories: Number(e.target.value) || 0,
+                                },
+                              }))
+                            }
+                            className="w-full rounded-lg border px-2 py-1 text-xs font-semibold"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </Card>
+        </div>
+
+        {/* Right: Internal Cost Engine */}
+        <div className="space-y-5 xl:col-span-5">
+          <Card className="p-5 shadow-card">
+            <div className="mb-3 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Calculator className="h-4 w-4 text-primary" />
+                <h2 className="text-base font-bold">Internal Pricing Engine</h2>
+              </div>
+              <Badge variant="wine">
+                <EyeOff className="h-3 w-3" /> Hidden from Client
+              </Badge>
+            </div>
+
+            <div className="space-y-3 text-sm">
+              <div className="flex items-center justify-between rounded-xl bg-muted/60 px-3 py-2">
+                <span>
+                  Total Boxes ({durationDays}d × {selectedMeals.length})
+                </span>
+                <span className="font-bold">{pricing.totalBoxes} boxes</span>
+              </div>
+
+              <div className="flex items-center justify-between rounded-xl border px-3 py-2">
+                <div>
+                  <div className="font-medium">Scaled Food Material Cost</div>
+                  <div className="text-[11px] text-muted-foreground">
+                    Avg {rupee(pricing.avgFoodPerBox)} / box
+                  </div>
+                </div>
+                <span className="font-bold">{rupee(pricing.totalFoodCost)}</span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label className="text-[11px] font-semibold text-muted-foreground">
+                    Box / box
+                  </label>
+                  <input
+                    type="number"
+                    value={productPerBox}
+                    onChange={(e) => setProductPerBox(Number(e.target.value) || 0)}
+                    className="mt-1 w-full rounded-xl border px-2.5 py-1.5 text-sm font-semibold"
+                  />
+                  <div className="mt-0.5 text-[11px] text-muted-foreground">
+                    {rupee(pricing.totalProductCost)}
+                  </div>
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold text-muted-foreground">
+                    Profit / box
+                  </label>
+                  <input
+                    type="number"
+                    value={profitPerBox}
+                    onChange={(e) =>
+                      setProfitPerBoxOverride(Number(e.target.value) || 0)
+                    }
+                    className="mt-1 w-full rounded-xl border px-2.5 py-1.5 text-sm font-semibold"
+                  />
+                  <div className="mt-0.5 text-[11px] text-muted-foreground">
+                    {rupee(pricing.totalProfit)}
+                  </div>
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold text-muted-foreground">
+                    Delivery / box
+                  </label>
+                  <input
+                    type="number"
+                    value={deliveryPerBox}
+                    onChange={(e) => setDeliveryPerBox(Number(e.target.value) || 0)}
+                    className="mt-1 w-full rounded-xl border px-2.5 py-1.5 text-sm font-semibold"
+                  />
+                  <div className="mt-0.5 text-[11px] text-muted-foreground">
+                    {rupee(pricing.totalDeliveryCost)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-dashed p-3">
+                <div className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
+                  <Tag className="h-3.5 w-3.5" /> Optional Discount (hidden if empty)
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <select
+                    value={discountType}
+                    onChange={(e) =>
+                      setDiscountType(e.target.value as "none" | "percent" | "flat")
+                    }
+                    className="rounded-xl border bg-card px-2.5 py-1.5 text-sm"
+                  >
+                    <option value="none">No Discount</option>
+                    <option value="percent">Percentage (%)</option>
+                    <option value="flat">Flat Amount (₹)</option>
+                  </select>
+                  <input
+                    type="number"
+                    disabled={discountType === "none"}
+                    min={0}
+                    max={discountType === "percent" ? 100 : undefined}
+                    value={discountValue}
+                    onChange={(e) => setDiscountValue(Number(e.target.value) || 0)}
+                    placeholder="Value"
+                    className="rounded-xl border px-2.5 py-1.5 text-sm disabled:opacity-40"
+                  />
+                </div>
+              </div>
+
+              <div className="rounded-2xl bg-wine p-4 text-wine-foreground">
+                <div className="flex items-center justify-between text-xs opacity-80">
+                  <span>Overall Quotation Price</span>
+                  <span>{rupee(pricing.perBoxPrice)} / box</span>
+                </div>
+                <div className="mt-1 text-3xl font-bold">
+                  {rupee(pricing.finalTotal)}
+                </div>
+                {pricing.discountAmount > 0 && (
+                  <div className="mt-1 text-xs text-amber-300">
+                    Discount: -{rupee(pricing.discountAmount)} (Subtotal:{" "}
+                    {rupee(pricing.subtotal)})
+                  </div>
+                )}
+                <div className="mt-3 grid grid-cols-3 gap-2 border-t border-white/15 pt-2.5 text-[11px] opacity-90">
+                  <div>
+                    Chicken: <strong>{rawForecast.chickenKg} kg</strong>
+                  </div>
+                  <div>
+                    Paneer: <strong>{rawForecast.paneerKg} kg</strong>
+                  </div>
+                  <div>
+                    Soya: <strong>{rawForecast.soyaKg} kg</strong>
+                  </div>
+                </div>
+              </div>
+
+              <EditableAllocationPreview
+                compact
+                boxes={pricing.totalBoxes}
+                targetAmount={pricing.finalTotal}
+                autoSplit={autoAllocationPreview}
+                foodOpenPct={data.settings.foodOpenPct}
+                foodReservePct={data.settings.foodReservePct}
+                value={customAllocation}
+                onChange={setCustomAllocation}
+              />
+
+              <div className="flex flex-col gap-2 pt-1">
+                <Button
+                  size="lg"
+                  variant="outline"
+                  onClick={handleCreateQuotationPreview}
+                >
+                  <Eye className="h-4 w-4" /> Create Quotation
+                </Button>
+                <Button
+                  size="lg"
+                  onClick={() => handleFinalQuotationAndDownload(false)}
+                  disabled={busy}
+                >
+                  <Download className="h-4 w-4" /> Create Final Quotation & Download
+                </Button>
+                <Button
+                  size="md"
+                  variant="secondary"
+                  onClick={() => handleFinalQuotationAndDownload(true)}
+                  disabled={busy}
+                >
+                  <Sparkles className="h-4 w-4" /> Download Quotation + 6 Stickers
+                </Button>
+              </div>
+            </div>
+          </Card>
+        </div>
+      </div>
+
+      {(showPreview || scaledMenu.length > 0) && (
+        <Card className="p-5 shadow-card">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b pb-3">
+            <div>
+              <h3 className="text-base font-bold">
+                Scaled 6-Day Menu, Client Quotation & Stickers
+              </h3>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                variant={previewMode === "client" ? "primary" : "outline"}
+                onClick={() => setPreviewMode("client")}
+              >
+                <FileText className="h-3.5 w-3.5" /> Client Quotation View
+              </Button>
+              <Button
+                size="sm"
+                variant={previewMode === "internal" ? "primary" : "outline"}
+                onClick={() => setPreviewMode("internal")}
+              >
+                Internal Cost Breakdown
+              </Button>
+              <Button
+                size="sm"
+                variant={previewMode === "stickers" ? "primary" : "outline"}
+                onClick={() => setPreviewMode("stickers")}
+              >
+                6 Customer Stickers ({scaledMenu.length})
+              </Button>
+            </div>
+          </div>
+
+          {previewMode === "client" && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-primary/20 bg-accent/40 p-4">
+                <div>
+                  <div className="text-xs font-bold uppercase tracking-wider text-primary">
+                    The Fuel Box · Client Quotation
+                  </div>
+                  <div className="text-lg font-bold">
+                    {name || "Prospective Client"} · {goal} ·{" "}
+                    <span className="text-primary">{dietPreference}</span>
+                  </div>
+                  <div className="text-xs text-muted-foreground">
+                    {planType === "trial" ? "Trial Plan" : "Package"} ({durationDays} Days ·{" "}
+                    {schedule === "mon_to_sat" ? "Mon–Sat" : "Mon–Fri"}) ·{" "}
+                    {selectedMeals.map((m) => MEAL_LABEL_MAP[m]).join(", ")}
+                  </div>
+                </div>
+                <div className="text-right">
+                  {pricing.discountAmount > 0 && (
+                    <div className="text-xs text-amber-700">
+                      Original: {rupee(pricing.subtotal)} · Discount: -
+                      {rupee(pricing.discountAmount)}
+                    </div>
+                  )}
+                  <div className="text-2xl font-bold text-primary">
+                    {rupee(pricing.finalTotal)}
+                  </div>
+                  <div className="text-[11px] text-muted-foreground">
+                    Overall Plan Price
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-primary/20 bg-card p-3.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-primary">
+                    Estimated 1-Month Outcome: {weightProjection.summaryText}
+                  </span>
+                  <Badge variant="neutral">Estimate</Badge>
+                </div>
+                <p className="mt-1 text-[11px] text-muted-foreground">
+                  {weightProjection.disclaimer}
+                </p>
+              </div>
+
+              <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                {(schedule === "mon_to_fri"
+                  ? DAYS_OF_WEEK.slice(0, 5)
+                  : DAYS_OF_WEEK
+                ).map((day) => {
+                  const meals = scaledMenu.filter((m) => m.day === day);
+                  return (
+                    <div key={day} className="rounded-xl border p-3.5">
+                      <div className="mb-2 flex items-center justify-between border-b pb-1.5">
+                        <span className="font-bold text-primary">{day}</span>
+                        <span className="text-xs text-muted-foreground">
+                          {Math.round(
+                            meals.reduce((s, m) => s + m.scaledMacros.protein, 0)
+                          )}
+                          g P ·{" "}
+                          {meals.reduce(
+                            (s, m) => s + m.scaledMacros.calories,
+                            0
+                          )}{" "}
+                          kcal
+                        </span>
+                      </div>
+                      <div className="space-y-2.5">
+                        {meals.map((m) => (
+                          <div key={m.meal} className="text-xs">
+                            <div className="font-semibold">
+                              {m.mealLabel}: {m.title}
+                            </div>
+                            <div className="text-[11px] text-muted-foreground">
+                              P: {m.scaledMacros.protein}g · C: {m.scaledMacros.carbs}g
+                              · F: {m.scaledMacros.fat}g · {m.scaledMacros.calories} kcal
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-foreground/80">
+                              {m.ingredients
+                                .map(
+                                  (i) =>
+                                    `${i.name} (${formatIngredientQty(i.scaledQty, i.unit)})`
+                                )
+                                .join(", ")}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {previewMode === "internal" && (
+            <div className="space-y-4">
+              {/* Target Match Verification & 5-Macro Progress Bars per Day */}
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {(schedule === "mon_to_fri"
+                  ? DAYS_OF_WEEK.slice(0, 5)
+                  : DAYS_OF_WEEK
+                ).map((day) => {
+                  const dayMeals = scaledMenu.filter((m) => m.day === day);
+                  const match = evaluateDayTargetMatch({
+                    dayMeals,
+                    selectedMeals,
+                    perMealTargets,
+                  });
+                  const showDetailsTrigger =
+                    match.exceedsMaxCap ||
+                    match.status === "low" ||
+                    match.status === "low_protein";
+                  const isExpanded = Boolean(expandedDetailDays[day]);
+
+                  const macroRows = [
+                    {
+                      key: "calories",
+                      label: "Calories",
+                      actual: match.actualCalories,
+                      expected: match.expectedCalories,
+                      unit: " kcal",
+                      isProtein: false,
+                    },
+                    {
+                      key: "protein",
+                      label: "Protein",
+                      actual: match.actualProtein,
+                      expected: match.expectedProtein,
+                      unit: "g",
+                      isProtein: true,
+                    },
+                    {
+                      key: "carbs",
+                      label: "Carbs",
+                      actual: match.actualCarbs,
+                      expected: match.expectedCarbs,
+                      unit: "g",
+                      isProtein: false,
+                    },
+                    {
+                      key: "fat",
+                      label: "Fat",
+                      actual: match.actualFat,
+                      expected: match.expectedFat,
+                      unit: "g",
+                      isProtein: false,
+                    },
+                    {
+                      key: "fiber",
+                      label: "Fiber",
+                      actual: match.actualFiber,
+                      expected: match.expectedFiber,
+                      unit: "g",
+                      isProtein: false,
+                    },
+                  ];
+
+                  return (
+                    <div
+                      key={day}
+                      className="rounded-xl border bg-muted/30 p-3 text-xs"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-1.5">
+                        <span className="text-sm font-bold">{day}</span>
+                        <div className="flex flex-col items-end gap-1">
+                          {match.status === "low_protein" ? (
+                            <Badge variant="red" className="px-1.5 py-0 text-[10px]">
+                              ⚠️ Low Protein
+                            </Badge>
+                          ) : match.withinTenPercent ? (
+                            <Badge variant="green" className="px-1.5 py-0 text-[10px]">
+                              ✅ {match.calorieMatchPct}% Match
+                            </Badge>
+                          ) : match.exceedsMaxCap ? (
+                            <Badge variant="amber" className="px-1.5 py-0 text-[10px]">
+                              ⚠️ Target exceeds max portion cap
+                            </Badge>
+                          ) : (
+                            <Badge variant="amber" className="px-1.5 py-0 text-[10px]">
+                              ⚠️ {match.status === "low" ? "Low kcal" : "High kcal"}
+                            </Badge>
+                          )}
+
+                          {showDetailsTrigger && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedDetailDays((prev) => ({
+                                  ...prev,
+                                  [day]: !prev[day],
+                                }))
+                              }
+                              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-amber-800 underline-offset-2 hover:bg-amber-100/70 hover:underline"
+                            >
+                              {isExpanded ? "Hide Details" : "View Details"}
+                              {isExpanded ? (
+                                <ChevronUp className="h-3 w-3" />
+                              ) : (
+                                <ChevronDown className="h-3 w-3" />
+                              )}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {showDetailsTrigger && isExpanded && (
+                        <div className="mt-2.5 space-y-1.5 rounded-lg border border-amber-200 bg-amber-50/70 p-2.5 text-[11px] text-amber-950">
+                          <div className="font-semibold">
+                            {match.calorieDeficit > 0
+                              ? `Deficit Summary: Short by ${match.calorieDeficit} kcal (${match.actualCalories} / ${match.expectedCalories} kcal)`
+                              : `Protein Shortfall: ${match.actualProtein}g / ${match.expectedProtein}g`}
+                          </div>
+                          {match.cappedIngredients.length > 0 ? (
+                            <div>
+                              <div className="font-medium text-amber-900">
+                                Capped Ingredients:
+                              </div>
+                              <ul className="mt-0.5 list-inside list-disc space-y-0.5 text-amber-900">
+                                {match.cappedIngredients.map((c) => (
+                                  <li key={`${c.meal}-${c.name}`}>
+                                    {c.name} hit max{" "}
+                                    {formatIngredientQty(c.maxQty, c.unit)} (
+                                    {MEAL_LABEL_MAP[c.meal]})
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          ) : (
+                            <div className="text-amber-900">
+                              Menu base items remained below target within whole-unit rounding limits.
+                            </div>
+                          )}
+                          <p className="border-t border-amber-200/80 pt-1 text-[10px] italic text-amber-800">
+                            No extra/external ingredients were added, and portion caps were strictly enforced per menu guidelines.
+                          </p>
+                        </div>
+                      )}
+
+                      <div className="mt-2.5 space-y-2">
+                        {macroRows.map((m) => {
+                          const ratio =
+                            m.expected > 0 ? m.actual / m.expected : 1;
+                          const pctWidth = Math.min(
+                            100,
+                            Math.max(4, Math.round(ratio * 100))
+                          );
+                          let barColor = "bg-emerald-500";
+                          let valueColor = "text-emerald-700";
+
+                          if (m.isProtein) {
+                            if (m.actual >= m.expected - 5) {
+                              barColor = "bg-emerald-500";
+                              valueColor = "text-emerald-700";
+                            } else {
+                              barColor = "bg-red-500";
+                              valueColor = "text-red-700";
+                            }
+                          } else if (ratio >= 0.9 && ratio <= 1.1) {
+                            barColor = "bg-emerald-500";
+                            valueColor = "text-emerald-700";
+                          } else if (ratio < 0.8) {
+                            barColor = "bg-red-500";
+                            valueColor = "text-red-700";
+                          } else {
+                            barColor = "bg-amber-500";
+                            valueColor = "text-amber-700";
+                          }
+
+                          return (
+                            <div key={m.key} className="space-y-0.5">
+                              <div className="flex items-center justify-between text-[11px]">
+                                <span className="font-medium text-muted-foreground">
+                                  {m.label}
+                                </span>
+                                <span className={`font-semibold ${valueColor}`}>
+                                  {m.actual}
+                                  {m.unit} / {m.expected}
+                                  {m.unit}
+                                </span>
+                              </div>
+                              <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                                <div
+                                  className={`h-full rounded-full transition-all ${barColor}`}
+                                  style={{ width: `${pctWidth}%` }}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b bg-muted/60 text-muted-foreground">
+                      <th className="p-2.5">Day & Meal</th>
+                      <th className="p-2.5">Dish</th>
+                      <th className="p-2.5">Base Cost</th>
+                      <th className="p-2.5">Scaled Cost</th>
+                      <th className="p-2.5">Scaled Macros</th>
+                      <th className="p-2.5">Scaled Ingredients</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {scaledMenu.map((m) => (
+                      <tr key={`${m.day}-${m.meal}`} className="border-b">
+                        <td className="p-2.5 font-semibold">
+                          {m.day} · {m.mealLabel}
+                        </td>
+                        <td className="p-2.5">{m.title}</td>
+                        <td className="p-2.5">{rupee(m.baseCost)}</td>
+                        <td className="p-2.5 font-bold text-primary">
+                          {rupee(m.scaledCost)}
+                        </td>
+                        <td className="p-2.5">
+                          {m.scaledMacros.protein}g P · {m.scaledMacros.calories} kcal
+                        </td>
+                        <td className="p-2.5">
+                          {m.ingredients
+                            .map(
+                              (i) =>
+                                `${i.name}: ${formatIngredientQty(i.scaledQty, i.unit)} (${rupee(i.scaledCost)})`
+                            )
+                            .join(" | ")}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          {previewMode === "stickers" && (
+            <div className="space-y-3">
+              <div className="flex justify-end">
+                <Button
+                  size="sm"
+                  onClick={() =>
+                    downloadCustomerStickersPdf({
+                      customerName: name || "Customer",
+                      phone: phone || "—",
+                      scaledMenu,
+                    })
+                  }
+                >
+                  <Download className="h-3.5 w-3.5" /> Download Stickers PDF
+                </Button>
+              </div>
+              <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+                {scaledMenu.map((m) => (
+                  <div
+                    key={`${m.day}-${m.meal}`}
+                    className="overflow-hidden rounded-2xl border-2 border-primary/30 bg-card shadow-sm"
+                  >
+                    <div className="flex items-center justify-between bg-forest px-3.5 py-2 text-xs font-bold text-forest-foreground">
+                      <span>THE FUEL BOX</span>
+                      <span>
+                        {m.day} · {m.mealLabel}
+                      </span>
+                    </div>
+                    <div className="p-3.5">
+                      <div className="text-xs font-bold">
+                        {name || "Customer Name"} · {phone || "Phone"}
+                      </div>
+                      <div className="mt-0.5 text-sm font-bold text-primary">
+                        {m.title}
+                      </div>
+                      <div className="mt-2 flex flex-wrap gap-2 rounded-lg bg-accent px-2.5 py-1.5 text-[11px] font-semibold">
+                        <span>{m.scaledMacros.calories} kcal</span>
+                        <span>· P: {m.scaledMacros.protein}g</span>
+                        <span>· C: {m.scaledMacros.carbs}g</span>
+                        <span>· F: {m.scaledMacros.fat}g</span>
+                      </div>
+                      <ul className="mt-2.5 space-y-1 text-xs text-muted-foreground">
+                        {m.ingredients.map((i) => (
+                          <li key={i.id} className="flex justify-between">
+                            <span>• {i.name}</span>
+                            <span className="font-semibold text-foreground">
+                              {formatIngredientQty(i.scaledQty, i.unit)}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </Card>
+      )}
+    </div>
+  );
+}

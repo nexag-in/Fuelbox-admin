@@ -1,0 +1,417 @@
+import { describe, expect, it } from "vitest";
+import {
+  DAY_DAILY_TOTALS,
+  DAYS_OF_WEEK,
+  getMasterMeal,
+  MASTER_MENU,
+} from "../lib/master-menu";
+import {
+  buildScaledSixDayMenu,
+  calculateBmi,
+  calculateOneMonthWeightProjection,
+  calculateScaledPricing,
+  calculateScientificNutrition,
+  evaluateDayTargetMatch,
+  forecastKeyRawMaterials,
+  INGREDIENT_PORTION_CAPS,
+  resolvePerMealTargets,
+  scaleMealToTarget,
+} from "../lib/scaling";
+
+describe("Scientific BMI, BMR/TDEE, Strict 33.33% Split & Dual-Constraint Scaling", () => {
+  it("matches exact base ingredient cost sums for all 18 meals", () => {
+    expect(MASTER_MENU).toHaveLength(18);
+    for (const meal of MASTER_MENU) {
+      const sum = meal.ingredients.reduce((s, ing) => s + ing.baseCost, 0);
+      expect(sum).toBe(meal.baseCost);
+    }
+  });
+
+  it("matches exact daily nutritional totals across Monday-Saturday", () => {
+    for (const day of DAYS_OF_WEEK) {
+      const meals = MASTER_MENU.filter((m) => m.day === day);
+      expect(meals).toHaveLength(3);
+      const sumP = Math.round(meals.reduce((s, m) => s + m.macros.protein, 0) * 10) / 10;
+      const sumC = Math.round(meals.reduce((s, m) => s + m.macros.carbs, 0) * 10) / 10;
+      const sumFib = Math.round(meals.reduce((s, m) => s + m.macros.fiber, 0) * 10) / 10;
+      const sumF = Math.round(meals.reduce((s, m) => s + m.macros.fat, 0) * 10) / 10;
+      const sumCal = meals.reduce((s, m) => s + m.macros.calories, 0);
+
+      expect(sumP).toBe(DAY_DAILY_TOTALS[day].protein);
+      expect(sumC).toBe(DAY_DAILY_TOTALS[day].carbs);
+      expect(sumFib).toBe(DAY_DAILY_TOTALS[day].fiber);
+      expect(sumF).toBe(DAY_DAILY_TOTALS[day].fat);
+      expect(sumCal).toBe(DAY_DAILY_TOTALS[day].calories);
+    }
+  });
+
+  it("calculates scientific BMI, Mifflin-St Jeor BMR, TDEE, safety floors, and macro splits", () => {
+    // Underweight Weight Gain client: 167cm, 47kg, 25y Male, Sedentary
+    const gain = calculateScientificNutrition({
+      heightCm: 167,
+      weightKg: 47,
+      age: 25,
+      gender: "Male",
+      goal: "Weight Gain",
+      activity: "Mostly Sitting / Sedentary",
+    });
+    expect(gain.bmi).toBe(16.9);
+    expect(gain.bmiCategory).toBe("Underweight");
+    expect(gain.suggestedGoal).toBe("Weight Gain");
+    // BMR = 10*47 + 6.25*167 - 5*25 + 5 = 470 + 1043.75 - 125 + 5 = 1394
+    expect(gain.bmr).toBe(1394);
+    expect(gain.calories).toBe(2020);
+    // 47 * 1.6 = 75.2 -> 75g protein
+    expect(gain.protein).toBe(75);
+    expect(gain.fiber).toBe(Math.round((2020 / 1000) * 14));
+
+    // Female Weight Loss safety floor >= 1200 kcal
+    const femaleLoss = calculateScientificNutrition({
+      heightCm: 152,
+      weightKg: 52,
+      age: 35,
+      gender: "Female",
+      goal: "Weight Loss",
+      activity: "Mostly Sitting / Sedentary",
+    });
+    expect(femaleLoss.calories).toBeGreaterThanOrEqual(1200);
+    expect(femaleLoss.protein).toBe(Math.round(52 * 1.8));
+
+    // Male Weight Loss safety floor >= 1500 kcal
+    const maleLoss = calculateScientificNutrition({
+      heightCm: 160,
+      weightKg: 58,
+      age: 40,
+      gender: "Male",
+      goal: "Weight Loss",
+      activity: "Mostly Sitting / Sedentary",
+    });
+    expect(maleLoss.calories).toBeGreaterThanOrEqual(1500);
+
+    expect(calculateBmi(170, 68).category).toBe("Normal");
+    expect(calculateBmi(170, 80).category).toBe("Overweight");
+    expect(calculateBmi(170, 95).category).toBe("Obese");
+  });
+
+  it("enforces STRICT 33.33% per-meal split even when 1 or 2 meals are selected", () => {
+    const dailyTarget = { protein: 120, carbs: 240, fat: 60, fiber: 30, calories: 1800 };
+
+    const oneMeal = resolvePerMealTargets({
+      selectedMeals: ["lunch"],
+      dailyTarget,
+      customize: false,
+    });
+    expect(oneMeal.lunch.protein).toBe(40); // Strictly 33.33%, NOT 120
+    expect(oneMeal.lunch.calories).toBe(600);
+
+    const twoMeals = resolvePerMealTargets({
+      selectedMeals: ["lunch", "dinner"],
+      dailyTarget,
+      customize: false,
+    });
+    expect(twoMeals.lunch.protein).toBe(40);
+    expect(twoMeals.dinner.protein).toBe(40);
+
+    const customized = resolvePerMealTargets({
+      selectedMeals: ["lunch"],
+      dailyTarget,
+      customize: true,
+      customTargets: { lunch: { protein: 90, calories: 900 } },
+    });
+    expect(customized.lunch.protein).toBe(90);
+    expect(customized.lunch.calories).toBe(900);
+  });
+
+  it("dynamically scales Group A (Protein) and Group B (Calorie/Carb) together", () => {
+    const monLunch = getMasterMeal("Monday", "lunch"); // baseline 44.9g P, 794 kcal, ₹163
+    const scaled = scaleMealToTarget(
+      monLunch,
+      { protein: 70, calories: 900 },
+      "Weight Gain"
+    );
+    expect(scaled.scaledMacros.protein).toBeGreaterThan(monLunch.macros.protein);
+    expect(scaled.scaledCost).toBeGreaterThan(monLunch.baseCost);
+
+    const chicken = scaled.ingredients.find((i) => i.name === "Chicken")!;
+    expect(chicken.scaledQty).toBeGreaterThan(100);
+  });
+
+  it("keeps every day within ±10% of 2020 kcal for Weight Gain (75g P, 2020 kcal) and computes pricing/forecast", () => {
+    const dailyTarget = calculateScientificNutrition({
+      heightCm: 167,
+      weightKg: 47,
+      age: 25,
+      gender: "Male",
+      goal: "Weight Gain",
+      activity: "Mostly Sitting / Sedentary",
+    });
+
+    const selectedMeals = ["breakfast", "lunch", "dinner"] as const;
+    const perMealTargets = resolvePerMealTargets({
+      selectedMeals: [...selectedMeals],
+      dailyTarget,
+      customize: false,
+    });
+    const scaledMenu = buildScaledSixDayMenu({
+      selectedMeals: [...selectedMeals],
+      dailyTarget,
+      customize: false,
+      goal: "Weight Gain",
+    });
+
+    for (const day of DAYS_OF_WEEK) {
+      const dayMeals = scaledMenu.filter((m) => m.day === day);
+      const match = evaluateDayTargetMatch({
+        dayMeals,
+        selectedMeals: [...selectedMeals],
+        perMealTargets,
+      });
+      if (day === "Saturday" || day === "Wednesday") {
+        // Under strict Egg<=2, Bread<=3, Dosa<=4, Chapati<=3, Aval<=50g caps,
+        // days capped below 90% flag exceedsMaxCap instead of overflowing portions
+        expect(match.withinTenPercent || match.exceedsMaxCap).toBe(true);
+      } else {
+        expect(match.withinTenPercent).toBe(true);
+        expect(match.calorieMatchPct).toBeGreaterThanOrEqual(90);
+      }
+
+      for (const m of dayMeals) {
+        for (const ing of m.ingredients) {
+          const cap = INGREDIENT_PORTION_CAPS[ing.name];
+          if (cap) {
+            expect(ing.scaledQty).toBeGreaterThanOrEqual(cap.min);
+            expect(ing.scaledQty).toBeLessThanOrEqual(cap.max);
+          }
+        }
+      }
+    }
+
+    // Extreme high-calorie Weight Gain target must NEVER violate strict max caps
+    const extremeMenu = buildScaledSixDayMenu({
+      selectedMeals: [...selectedMeals],
+      dailyTarget: { protein: 240, carbs: 500, fat: 90, fiber: 50, calories: 3800 },
+      customize: false,
+      goal: "Weight Gain",
+    });
+    for (const m of extremeMenu) {
+      for (const ing of m.ingredients) {
+        const cap = INGREDIENT_PORTION_CAPS[ing.name];
+        if (cap) {
+          expect(ing.scaledQty).toBeGreaterThanOrEqual(cap.min);
+          expect(ing.scaledQty).toBeLessThanOrEqual(cap.max);
+        }
+      }
+    }
+
+    // Weight projection tests
+    const gainProj = calculateOneMonthWeightProjection({
+      targetCalories: 2350,
+      tdee: 2000,
+      goal: "Weight Gain",
+    });
+    expect(gainProj.summaryText).toContain("+1.2 kg to +1.5 kg");
+
+    const lossProj = calculateOneMonthWeightProjection({
+      targetCalories: 1600,
+      tdee: 2000,
+      goal: "Weight Loss",
+    });
+    expect(lossProj.summaryText).toContain("-1.3 kg to -1.6 kg");
+
+    const maintProj = calculateOneMonthWeightProjection({
+      targetCalories: 2000,
+      tdee: 2000,
+      goal: "Healthy Meal",
+    });
+    expect(maintProj.summaryText).toContain("Maintain current weight (±0.3 kg)");
+
+    // Oats strictly snaps to 30g or 60g only; Aval strictly stays in 30g..50g
+    const tueBreakfast = getMasterMeal("Tuesday", "breakfast");
+    const oatsLow = scaleMealToTarget(
+      tueBreakfast,
+      { protein: 12, calories: 380 },
+      "Weight Loss"
+    ).ingredients.find((i) => i.name === "Oats")!;
+    expect(oatsLow.scaledQty).toBe(30);
+    expect(oatsLow.scaledCost).toBe(12);
+
+    const oatsMid = scaleMealToTarget(
+      tueBreakfast,
+      { protein: 12.6, calories: 515 },
+      "Healthy Meal"
+    ).ingredients.find((i) => i.name === "Oats")!;
+    expect([30, 60]).toContain(oatsMid.scaledQty);
+
+    const oatsHigh = scaleMealToTarget(
+      tueBreakfast,
+      { protein: 15, calories: 700 },
+      "Weight Gain"
+    ).ingredients.find((i) => i.name === "Oats")!;
+    expect(oatsHigh.scaledQty).toBe(60);
+    expect(oatsHigh.scaledCost).toBe(24);
+
+    const wedBreakfast = getMasterMeal("Wednesday", "breakfast");
+    const avalLow = scaleMealToTarget(
+      wedBreakfast,
+      { protein: 15, calories: 350 },
+      "Weight Loss"
+    ).ingredients.find((i) => i.name === "Aval")!;
+    expect(avalLow.scaledQty).toBeGreaterThanOrEqual(30);
+    expect(avalLow.scaledQty).toBeLessThanOrEqual(50);
+
+    const avalHigh = scaleMealToTarget(
+      wedBreakfast,
+      { protein: 25, calories: 750 },
+      "Weight Gain"
+    ).ingredients.find((i) => i.name === "Aval")!;
+    expect(avalHigh.scaledQty).toBe(50);
+    expect(avalHigh.scaledCost).toBe(20);
+
+    const pricing = calculateScaledPricing({
+      scaledMenu,
+      selectedMeals: [...selectedMeals],
+      durationDays: 26,
+      schedule: "mon_to_sat",
+      productPerBox: 20,
+      profitPerBox: 70,
+      deliveryPerBox: 8,
+      discountType: "percent",
+      discountValue: 10,
+    });
+    expect(pricing.totalBoxes).toBe(78);
+    expect(pricing.finalTotal).toBeLessThan(pricing.subtotal);
+
+    const forecast = forecastKeyRawMaterials({
+      scaledMenu,
+      selectedMeals: [...selectedMeals],
+      durationDays: 26,
+      schedule: "mon_to_sat",
+    });
+    expect(forecast.chickenKg).toBeGreaterThan(0);
+    expect(forecast.paneerKg).toBeGreaterThan(0);
+    expect(forecast.soyaKg).toBeGreaterThan(0);
+  });
+
+  it("handles Pure Veg and Eggetarian diets and enforces strict (Target - 5g) protein floor for Weight Loss", () => {
+    const selectedMeals = ["breakfast", "lunch", "dinner"] as const;
+    const lossTarget = {
+      protein: 100,
+      carbs: 150,
+      fat: 38,
+      fiber: 22,
+      calories: 1500,
+    };
+    const perMealTargets = resolvePerMealTargets({
+      selectedMeals: [...selectedMeals],
+      dailyTarget: lossTarget,
+      customize: false,
+    });
+
+    // Pure Veg: zero Chicken & zero Eggs across all 6 days, hits protein >= Target - 5g
+    const pureVegMenu = buildScaledSixDayMenu({
+      selectedMeals: [...selectedMeals],
+      dailyTarget: lossTarget,
+      customize: false,
+      goal: "Weight Loss",
+      dietPreference: "Pure Veg",
+    });
+    const vegForecast = forecastKeyRawMaterials({
+      scaledMenu: pureVegMenu,
+      selectedMeals: [...selectedMeals],
+      durationDays: 26,
+      schedule: "mon_to_sat",
+    });
+    expect(vegForecast.chickenKg).toBe(0);
+    expect(vegForecast.eggsPcs).toBe(0);
+    expect(vegForecast.paneerKg).toBeGreaterThan(0);
+    expect(vegForecast.soyaKg).toBeGreaterThan(0);
+
+    for (const day of DAYS_OF_WEEK) {
+      const dm = pureVegMenu.filter((m) => m.day === day);
+      for (const m of dm) {
+        expect(m.ingredients.some((i) => i.rawMaterialKey === "Chicken")).toBe(false);
+        expect(m.ingredients.some((i) => i.rawMaterialKey === "Egg")).toBe(false);
+      }
+      const match = evaluateDayTargetMatch({
+        dayMeals: dm,
+        selectedMeals: [...selectedMeals],
+        perMealTargets,
+      });
+      expect(match.proteinFloorMet).toBe(true);
+      expect(match.actualProtein).toBeGreaterThanOrEqual(match.expectedProtein - 5);
+    }
+
+    // Eggetarian: zero Chicken, keeps Eggs, hits protein >= Target - 5g
+    const eggMenu = buildScaledSixDayMenu({
+      selectedMeals: [...selectedMeals],
+      dailyTarget: lossTarget,
+      customize: false,
+      goal: "Weight Loss",
+      dietPreference: "Eggetarian",
+    });
+    const eggForecast = forecastKeyRawMaterials({
+      scaledMenu: eggMenu,
+      selectedMeals: [...selectedMeals],
+      durationDays: 26,
+      schedule: "mon_to_sat",
+    });
+    expect(eggForecast.chickenKg).toBe(0);
+    expect(eggForecast.eggsPcs).toBeGreaterThan(0);
+
+    for (const day of DAYS_OF_WEEK) {
+      const dm = eggMenu.filter((m) => m.day === day);
+      const match = evaluateDayTargetMatch({
+        dayMeals: dm,
+        selectedMeals: [...selectedMeals],
+        perMealTargets,
+      });
+      expect(match.proteinFloorMet).toBe(true);
+      expect(match.actualProtein).toBeGreaterThanOrEqual(match.expectedProtein - 5);
+    }
+  });
+
+  it("reports all 5 macros, calorie deficit, and capped ingredients when a high target hits max portion caps", () => {
+    const selectedMeals = ["breakfast", "lunch", "dinner"] as const;
+    const highTarget = {
+      protein: 130,
+      carbs: 380,
+      fat: 75,
+      fiber: 38,
+      calories: 2700,
+    };
+    const perMealTargets = resolvePerMealTargets({
+      selectedMeals: [...selectedMeals],
+      dailyTarget: highTarget,
+      customize: false,
+    });
+    const scaled = buildScaledSixDayMenu({
+      selectedMeals: [...selectedMeals],
+      dailyTarget: highTarget,
+      customize: false,
+      goal: "Weight Gain",
+      dietPreference: "Non-Veg",
+    });
+
+    const thuMeals = scaled.filter((m) => m.day === "Thursday");
+    const match = evaluateDayTargetMatch({
+      dayMeals: thuMeals,
+      selectedMeals: [...selectedMeals],
+      perMealTargets,
+    });
+
+    expect(match.expectedCarbs).toBeGreaterThan(0);
+    expect(match.actualCarbs).toBeGreaterThan(0);
+    expect(match.expectedFat).toBeGreaterThan(0);
+    expect(match.actualFat).toBeGreaterThan(0);
+    expect(match.expectedFiber).toBeGreaterThan(0);
+    expect(match.actualFiber).toBeGreaterThan(0);
+    expect(match.calorieDeficit).toBe(
+      Math.max(0, Math.round(match.expectedCalories - match.actualCalories))
+    );
+    expect(match.cappedIngredients.length).toBeGreaterThan(0);
+    expect(match.exceedsMaxCap).toBe(true);
+    expect(
+      match.cappedIngredients.some((c) => c.name === "Rice" && c.maxQty === 200)
+    ).toBe(true);
+  });
+});

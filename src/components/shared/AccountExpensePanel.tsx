@@ -1,0 +1,451 @@
+import React, { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { AlertTriangle, Download, LockOpen, Plus, Trash2 } from "lucide-react";
+import { exportAccountWorkbook } from "@/lib/excel-export";
+import {
+  DELIVERY_CATEGORIES,
+  FOOD_CATEGORIES,
+  PRODUCT_CATEGORIES,
+  PROFIT_CATEGORIES,
+  rupee,
+  type FinAccount,
+} from "@/lib/finance";
+import { ddmmyyyy, todayISO } from "@/lib/schedule";
+import {
+  addExpense,
+  removeExpense,
+  requestReserveUnlock,
+  type TfbData,
+} from "@/lib/supabase-data";
+import { Badge, Button, Card, Modal } from "../ui";
+
+export function AccountExpensePanel({
+  data,
+  account,
+  title,
+}: {
+  data: TfbData;
+  account: FinAccount;
+  title: string;
+}) {
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState(false);
+
+  const categories =
+    account === "food"
+      ? FOOD_CATEGORIES
+      : account === "product"
+        ? PRODUCT_CATEGORIES
+        : account === "delivery"
+          ? DELIVERY_CATEGORIES
+          : PROFIT_CATEGORIES;
+
+  const [category, setCategory] = useState<string>(categories[0]);
+  const [party, setParty] = useState("");
+  const [itemName, setItemName] = useState("");
+  const [quantity, setQuantity] = useState<string>("");
+  const [unit, setUnit] = useState(account === "food" ? "kg" : "Nos");
+  const [amount, setAmount] = useState<string>("");
+  const [expenseDate, setExpenseDate] = useState(todayISO());
+  const [notes, setNotes] = useState("");
+  const [usesReserve, setUsesReserve] = useState(false);
+
+  const [unlockModalOpen, setUnlockModalOpen] = useState(false);
+  const [unlockAmount, setUnlockAmount] = useState("");
+  const [unlockReason, setUnlockReason] = useState("");
+  const [removeId, setRemoveId] = useState<string | null>(null);
+  const [removeReason, setRemoveReason] = useState("");
+
+  const accountExpenses = data.expenses.filter(
+    (e) => e.account === account && e.status === "active"
+  );
+
+  async function handleAddExpense(e: React.FormEvent) {
+    e.preventDefault();
+    const numAmt = Number(amount);
+    if (!numAmt || numAmt <= 0) {
+      toast.error("Enter a valid positive amount.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await addExpense({
+        data,
+        account,
+        category,
+        party,
+        itemName: itemName || category,
+        quantity: quantity ? Number(quantity) : null,
+        unit: quantity ? unit : "",
+        amount: numAmt,
+        expenseDate,
+        notes,
+        usesReserve: account === "food" ? usesReserve : false,
+      });
+      await qc.invalidateQueries({ queryKey: ["tfb-data"] });
+      toast.success(`Logged ${title} expense of ${rupee(numAmt)}.`);
+      setParty("");
+      setItemName("");
+      setQuantity("");
+      setAmount("");
+      setNotes("");
+    } catch (err: any) {
+      if (err.code === "OPEN_BUDGET_EXCEEDED") {
+        setUnlockAmount(
+          String(
+            Math.max(
+              100,
+              Math.ceil(numAmt - data.accountSummaries.foodOpen.balance)
+            )
+          )
+        );
+        setUnlockModalOpen(true);
+      }
+      toast.error(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRequestUnlock(e: React.FormEvent) {
+    e.preventDefault();
+    const amt = Number(unlockAmount);
+    if (!amt || amt <= 0 || !unlockReason.trim()) {
+      toast.error("Enter valid unlock amount and reason.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await requestReserveUnlock({
+        requestedBy: "Kitchen / Food Manager",
+        amount: amt,
+        category,
+        reason: unlockReason.trim(),
+      });
+      await qc.invalidateQueries({ queryKey: ["tfb-data"] });
+      toast.success("30% Reserve unlock request sent to Admin!");
+      setUnlockModalOpen(false);
+      setUnlockAmount("");
+      setUnlockReason("");
+    } catch (err: any) {
+      toast.error(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRemove() {
+    if (!removeId || !removeReason.trim()) {
+      toast.error("Enter removal reason.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await removeExpense(removeId, removeReason.trim());
+      await qc.invalidateQueries({ queryKey: ["tfb-data"] });
+      toast.success("Expense removed and balance restored.");
+      setRemoveId(null);
+      setRemoveReason("");
+    } catch (err: any) {
+      toast.error(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-5">
+      <div className="grid gap-5 lg:grid-cols-12">
+        <Card className="p-5 shadow-card lg:col-span-5">
+          <div className="mb-3 flex items-center justify-between">
+            <h3 className="text-base font-bold">Add {title} Expense</h3>
+            {account === "food" && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setUnlockModalOpen(true)}
+              >
+                <LockOpen className="h-3.5 w-3.5" /> Request 30% Unlock
+              </Button>
+            )}
+          </div>
+
+          <form onSubmit={handleAddExpense} className="space-y-3 text-sm">
+            <div>
+              <label className="text-xs font-semibold text-muted-foreground">
+                Category
+              </label>
+              <select
+                value={category}
+                onChange={(e) => setCategory(e.target.value)}
+                className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm"
+              >
+                {categories.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground">
+                  Item / Details
+                </label>
+                <input
+                  value={itemName}
+                  onChange={(e) => setItemName(e.target.value)}
+                  placeholder="Item or reason"
+                  className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground">
+                  {account === "profit" ? "Paid To" : "Supplier"}
+                </label>
+                <input
+                  value={party}
+                  onChange={(e) => setParty(e.target.value)}
+                  placeholder="Supplier / Staff"
+                  className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground">
+                  Qty
+                </label>
+                <input
+                  type="number"
+                  step="0.1"
+                  value={quantity}
+                  onChange={(e) => setQuantity(e.target.value)}
+                  className="mt-1 w-full rounded-xl border bg-card px-2.5 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground">
+                  Unit
+                </label>
+                <input
+                  value={unit}
+                  onChange={(e) => setUnit(e.target.value)}
+                  className="mt-1 w-full rounded-xl border bg-card px-2.5 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground">
+                  Amount (₹) *
+                </label>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={amount}
+                  onChange={(e) => setAmount(e.target.value)}
+                  required
+                  className="mt-1 w-full rounded-xl border bg-card px-2.5 py-2 text-sm font-bold"
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground">
+                  Date
+                </label>
+                <input
+                  type="date"
+                  value={expenseDate}
+                  onChange={(e) => setExpenseDate(e.target.value)}
+                  className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground">
+                  Notes
+                </label>
+                <input
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder="Optional"
+                  className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm"
+                />
+              </div>
+            </div>
+
+            {account === "food" && (
+              <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs font-semibold text-amber-950">
+                <input
+                  type="checkbox"
+                  checked={usesReserve}
+                  onChange={(e) => setUsesReserve(e.target.checked)}
+                />
+                Spend from Approved 30% Unlocked Reserve (Available:{" "}
+                {rupee(data.accountSummaries.foodReserve.unlockedAvailable)})
+              </label>
+            )}
+
+            <Button type="submit" className="w-full" disabled={busy}>
+              <Plus className="h-4 w-4" /> Record {title} Expense
+            </Button>
+          </form>
+        </Card>
+
+        <Card className="overflow-hidden shadow-card lg:col-span-7">
+          <div className="flex items-center justify-between border-b bg-muted/50 px-4 py-3">
+            <h3 className="text-sm font-bold">
+              {title} – Expense History ({accountExpenses.length})
+            </h3>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => exportAccountWorkbook(data, account)}
+            >
+              <Download className="h-3.5 w-3.5" /> Excel Download
+            </Button>
+          </div>
+          <div className="max-h-[420px] overflow-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b bg-muted/40 text-muted-foreground">
+                  <th className="p-2.5">Txn ID</th>
+                  <th className="p-2.5">Date</th>
+                  <th className="p-2.5">Category & Item</th>
+                  <th className="p-2.5">Qty</th>
+                  <th className="p-2.5 text-right">Amount</th>
+                  <th className="p-2.5 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {accountExpenses.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="p-6 text-center text-muted-foreground">
+                      No expenses recorded yet.
+                    </td>
+                  </tr>
+                ) : (
+                  accountExpenses.map((e) => (
+                    <tr key={e.id} className="border-b last:border-0">
+                      <td className="p-2.5 font-mono">{e.txn_id}</td>
+                      <td className="p-2.5 text-muted-foreground">
+                        {ddmmyyyy(e.expense_date)}
+                      </td>
+                      <td className="p-2.5">
+                        <div className="font-semibold">
+                          {e.category}
+                          {e.item_name ? ` · ${e.item_name}` : ""}
+                        </div>
+                        <div className="text-muted-foreground">
+                          {e.party || "—"}{" "}
+                          {e.uses_reserve && (
+                            <Badge variant="amber">30% Reserve</Badge>
+                          )}
+                        </div>
+                      </td>
+                      <td className="p-2.5">
+                        {e.quantity ? `${e.quantity} ${e.unit}` : "—"}
+                      </td>
+                      <td className="p-2.5 text-right font-bold text-destructive">
+                        {rupee(e.amount)}
+                      </td>
+                      <td className="p-2.5 text-right">
+                        <button
+                          type="button"
+                          onClick={() => setRemoveId(e.id)}
+                          className="rounded-lg p-1 text-muted-foreground hover:bg-rose-50 hover:text-destructive"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      </div>
+
+      <Modal
+        open={unlockModalOpen}
+        onClose={() => setUnlockModalOpen(false)}
+        title="Request 30% Locked Food Reserve Unlock"
+        subtitle={`Locked Reserve Balance: ${rupee(data.accountSummaries.foodReserve.lockedBalance)} · Requires Admin approval`}
+      >
+        <form onSubmit={handleRequestUnlock} className="space-y-3 text-sm">
+          <div className="flex items-start gap-2 rounded-xl bg-amber-50 p-3 text-xs text-amber-900">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>
+              Daily kitchen spending is capped at {data.settings.foodOpenPct}% Open
+              Budget. Submit this request to unlock from the{" "}
+              {data.settings.foodReservePct}% Locked Reserve.
+            </span>
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Amount to Unlock (₹)
+            </label>
+            <input
+              type="number"
+              value={unlockAmount}
+              onChange={(e) => setUnlockAmount(e.target.value)}
+              required
+              className="mt-1 w-full rounded-xl border px-3 py-2 font-bold"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Reason (e.g. Bulk Dry Channa & Oats purchase)
+            </label>
+            <input
+              value={unlockReason}
+              onChange={(e) => setUnlockReason(e.target.value)}
+              required
+              className="mt-1 w-full rounded-xl border px-3 py-2"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setUnlockModalOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button type="submit" disabled={busy}>
+              Submit Approval Request
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        open={Boolean(removeId)}
+        onClose={() => setRemoveId(null)}
+        title="Remove this expense?"
+        subtitle="The amount is added back to the balance. The original record stays in the audit history."
+      >
+        <div className="space-y-3 text-sm">
+          <input
+            value={removeReason}
+            onChange={(e) => setRemoveReason(e.target.value)}
+            placeholder="Reason for removal (required)"
+            className="w-full rounded-xl border px-3 py-2"
+          />
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setRemoveId(null)}>
+              Cancel
+            </Button>
+            <Button variant="danger" disabled={busy} onClick={handleRemove}>
+              Remove
+            </Button>
+          </div>
+        </div>
+      </Modal>
+    </div>
+  );
+}

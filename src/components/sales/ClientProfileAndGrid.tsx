@@ -1,0 +1,1064 @@
+import React, { useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import {
+  ArrowLeft,
+  ArrowUpCircle,
+  Check,
+  CreditCard,
+  RotateCcw,
+  Search,
+  UserCheck,
+  UserX,
+} from "lucide-react";
+import {
+  calculatePaymentSplit,
+  defaultProfitPerBox,
+  PAYMENT_METHODS,
+  rupee,
+  type CustomAllocationOverride,
+} from "@/lib/finance";
+import {
+  EditableAllocationPreview,
+  sumAllocation,
+} from "@/components/shared/EditableAllocationPreview";
+import {
+  addDays,
+  buildPlanDays,
+  computeEndDate,
+  dayStatus,
+  daySummary,
+  ddmmyyyy,
+  todayISO,
+  type MealName,
+  type MealType,
+  type PlanDay,
+  type Schedule,
+} from "@/lib/schedule";
+import {
+  markMealStatus,
+  recordBalancePayment,
+  toggleClientStatus,
+  unmarkMealStatus,
+  upgradeOrRenewSubscription,
+  type ClientRecord,
+  type PaymentRecord,
+  type SubscriptionRecord,
+  type TfbData,
+} from "@/lib/supabase-data";
+import { Badge, Button, Card, Modal } from "../ui";
+
+export function ClientListAndProfile({
+  data,
+  selectedClientId,
+  onSelectClient,
+}: {
+  data: TfbData;
+  selectedClientId: string | null;
+  onSelectClient: (id: string | null) => void;
+}) {
+  const [statusFilter, setStatusFilter] = useState<"active" | "inactive" | "all">(
+    "active"
+  );
+  const [search, setSearch] = useState("");
+  const [upgradeSub, setUpgradeSub] = useState<{
+    client: ClientRecord;
+    sub: SubscriptionRecord;
+    mode: "convert" | "renew" | "upgrade";
+  } | null>(null);
+  const [payModal, setPayModal] = useState<{
+    client: ClientRecord;
+    payment: PaymentRecord;
+  } | null>(null);
+
+  const selectedClient = data.clients.find((c) => c.id === selectedClientId);
+
+  const filteredClients = useMemo(() => {
+    return data.clients.filter((c) => {
+      if (statusFilter !== "all" && c.status !== statusFilter) return false;
+      if (search.trim()) {
+        const q = search.toLowerCase();
+        if (
+          !c.name.toLowerCase().includes(q) &&
+          !c.code.toLowerCase().includes(q) &&
+          !c.phone.toLowerCase().includes(q)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
+  }, [data.clients, statusFilter, search]);
+
+  if (selectedClient) {
+    return (
+      <ClientProfileView
+        data={data}
+        client={selectedClient}
+        onBack={() => onSelectClient(null)}
+        onOpenUpgrade={(sub, mode) =>
+          setUpgradeSub({ client: selectedClient, sub, mode })
+        }
+        onOpenPay={(payment) => setPayModal({ client: selectedClient, payment })}
+      />
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      <Card className="p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex gap-1.5">
+            {(
+              [
+                ["active", `Active (${data.clients.filter((c) => c.status === "active").length})`],
+                ["inactive", `Inactive (${data.clients.filter((c) => c.status === "inactive").length})`],
+                ["all", `All (${data.clients.length})`],
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setStatusFilter(k)}
+                className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                  statusFilter === k
+                    ? "bg-primary text-primary-foreground"
+                    : "bg-muted text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="relative w-full sm:w-64">
+            <Search className="absolute top-2.5 left-3 h-3.5 w-3.5 text-muted-foreground" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search TFBC code, name, phone..."
+              className="w-full rounded-xl border bg-card py-1.5 pr-3 pl-8 text-xs"
+            />
+          </div>
+        </div>
+      </Card>
+
+      <Card className="overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead>
+              <tr className="border-b bg-muted/60 text-xs uppercase text-muted-foreground">
+                <th className="p-3">Client</th>
+                <th className="p-3">Plan & Meals</th>
+                <th className="p-3">Start → End Date</th>
+                <th className="p-3">Paid / Balance</th>
+                <th className="p-3">Status</th>
+                <th className="p-3 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredClients.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="p-8 text-center text-muted-foreground">
+                    No clients yet. Convert an enquiry or add a client to begin.
+                  </td>
+                </tr>
+              ) : (
+                filteredClients.map((client) => {
+                  const subs = data.subscriptions.filter(
+                    (s) => s.client_id === client.id
+                  );
+                  const latestSub = subs[0];
+                  const pays = data.payments.filter(
+                    (p) => p.client_id === client.id && p.status === "active"
+                  );
+                  const totalPaid = pays.reduce((s, p) => s + p.paid_amount, 0);
+                  const totalBal = pays.reduce((s, p) => s + p.balance_amount, 0);
+                  const pendingPay = pays.find((p) => p.balance_amount > 0);
+
+                  return (
+                    <tr
+                      key={client.id}
+                      className={`border-b last:border-0 hover:bg-muted/30 ${
+                        client.status === "inactive" ? "opacity-60" : ""
+                      }`}
+                    >
+                      <td className="p-3">
+                        <button
+                          type="button"
+                          onClick={() => onSelectClient(client.id)}
+                          className="text-left font-bold text-primary hover:underline"
+                        >
+                          {client.name}
+                        </button>
+                        <div className="text-xs text-muted-foreground">
+                          {client.code} · {client.phone}
+                        </div>
+                      </td>
+                      <td className="p-3 text-xs">
+                        {latestSub ? (
+                          <>
+                            <div className="font-semibold capitalize">
+                              {latestSub.type} · {latestSub.duration_days}d
+                            </div>
+                            <div className="text-muted-foreground">
+                              {latestSub.meals.map((m) => m.meal).join(", ")}
+                            </div>
+                          </>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                      <td className="p-3 text-xs">
+                        {latestSub ? (
+                          <>
+                            <div>
+                              {ddmmyyyy(latestSub.start_date)} →{" "}
+                              <strong>{ddmmyyyy(latestSub.end_date)}</strong>
+                            </div>
+                            {latestSub.end_date > latestSub.base_end_date && (
+                              <span className="text-[11px] text-amber-700">
+                                Extended from {ddmmyyyy(latestSub.base_end_date)}
+                              </span>
+                            )}
+                          </>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                      <td className="p-3 text-xs">
+                        <div className="font-bold text-emerald-700">
+                          {rupee(totalPaid)}
+                        </div>
+                        {totalBal > 0 ? (
+                          <div className="font-semibold text-amber-700">
+                            Bal: {rupee(totalBal)}
+                          </div>
+                        ) : (
+                          <div className="text-muted-foreground">Settled</div>
+                        )}
+                      </td>
+                      <td className="p-3">
+                        <Badge
+                          variant={
+                            client.status === "active" ? "green" : "neutral"
+                          }
+                        >
+                          {client.status === "active" ? "Active" : "Inactive"}
+                        </Badge>
+                      </td>
+                      <td className="p-3 text-right">
+                        <div className="flex justify-end gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => onSelectClient(client.id)}
+                          >
+                            26-Box Profile
+                          </Button>
+                          {pendingPay && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() =>
+                                setPayModal({ client, payment: pendingPay })
+                              }
+                            >
+                              Pay Bal
+                            </Button>
+                          )}
+                          {latestSub &&
+                            (client.status === "inactive" ||
+                              latestSub.type === "trial") && (
+                              <Button
+                                size="sm"
+                                onClick={() =>
+                                  setUpgradeSub({
+                                    client,
+                                    sub: latestSub,
+                                    mode:
+                                      latestSub.type === "trial" &&
+                                      latestSub.status === "active"
+                                        ? "convert"
+                                        : "upgrade",
+                                  })
+                                }
+                              >
+                                <ArrowUpCircle className="h-3.5 w-3.5" /> Upgrade
+                              </Button>
+                            )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+
+      {upgradeSub && (
+        <UpgradeOrRenewModal
+          data={data}
+          client={upgradeSub.client}
+          sub={upgradeSub.sub}
+          mode={upgradeSub.mode}
+          onClose={() => setUpgradeSub(null)}
+        />
+      )}
+
+      {payModal && (
+        <RecordBalanceModal
+          data={data}
+          client={payModal.client}
+          payment={payModal.payment}
+          onClose={() => setPayModal(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+export function ClientProfileView({
+  data,
+  client,
+  onBack,
+  onOpenUpgrade,
+  onOpenPay,
+}: {
+  data: TfbData;
+  client: ClientRecord;
+  onBack: () => void;
+  onOpenUpgrade: (
+    sub: SubscriptionRecord,
+    mode: "convert" | "renew" | "upgrade"
+  ) => void;
+  onOpenPay: (payment: PaymentRecord) => void;
+}) {
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  const [selectedDay, setSelectedDay] = useState<PlanDay | null>(null);
+
+  const subs = data.subscriptions.filter((s) => s.client_id === client.id);
+  const activeSub = subs.find((s) => s.status === "active") ?? subs[0];
+
+  const pays = data.payments.filter(
+    (p) => p.client_id === client.id && p.status === "active"
+  );
+  const lifetimePaid = pays.reduce((s, p) => s + p.paid_amount, 0);
+  const balance = pays.reduce((s, p) => s + p.balance_amount, 0);
+  const pendingPay = pays.find((p) => p.balance_amount > 0);
+
+  const subLogs = activeSub
+    ? data.mealLogs.filter((l) => l.subscription_id === activeSub.id)
+    : [];
+  const mealNames: MealName[] = activeSub
+    ? activeSub.meals.map((m) => m.meal)
+    : [];
+  const days = activeSub
+    ? buildPlanDays(
+        activeSub.start_date,
+        activeSub.duration_days,
+        activeSub.schedule,
+        mealNames,
+        subLogs
+      )
+    : [];
+
+  const summary = daySummary(days);
+  const today = todayISO();
+
+  const perMealCounters = useMemo(() => {
+    const counts: Record<
+      MealName,
+      { total: number; delivered: number; skipped: number; rejected: number; upcoming: number }
+    > = {
+      Breakfast: { total: 0, delivered: 0, skipped: 0, rejected: 0, upcoming: 0 },
+      Lunch: { total: 0, delivered: 0, skipped: 0, rejected: 0, upcoming: 0 },
+      Dinner: { total: 0, delivered: 0, skipped: 0, rejected: 0, upcoming: 0 },
+    };
+    for (const d of days) {
+      for (const m of d.meals) {
+        counts[m.meal].total++;
+        counts[m.meal][m.status]++;
+      }
+    }
+    return counts;
+  }, [days]);
+
+  const clientAudit = data.auditLogs.filter((a) => a.client_id === client.id);
+
+  async function handleStatusToggle() {
+    const next = client.status === "active" ? "inactive" : "active";
+    setBusy(true);
+    try {
+      await toggleClientStatus(client, next);
+      await qc.invalidateQueries({ queryKey: ["tfb-data"] });
+      toast.success(`Client marked ${next}.`);
+    } catch (e: any) {
+      toast.error(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleMealAction(
+    date: string,
+    mealType: MealType,
+    action: "delivered" | "skipped" | "rejected" | "undo"
+  ) {
+    if (!activeSub) return;
+    setBusy(true);
+    try {
+      if (action === "undo") {
+        await unmarkMealStatus({
+          client,
+          sub: activeSub,
+          logs: subLogs,
+          logDate: date,
+          mealType,
+        });
+        toast.success("Meal status undone.");
+      } else {
+        await markMealStatus({
+          client,
+          sub: activeSub,
+          logs: subLogs,
+          logDate: date,
+          mealType,
+          status: action,
+        });
+        toast.success(
+          action === "skipped"
+            ? "Skipped — carried forward +1 working day."
+            : `Marked ${action}.`
+        );
+      }
+      await qc.invalidateQueries({ queryKey: ["tfb-data"] });
+      setSelectedDay(null);
+    } catch (e: any) {
+      toast.error(e.message || "Update failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <Button variant="outline" size="sm" onClick={onBack}>
+          <ArrowLeft className="h-3.5 w-3.5" /> Back to Clients
+        </Button>
+        <div className="flex flex-wrap gap-2">
+          {pendingPay && (
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => onOpenPay(pendingPay)}
+            >
+              <CreditCard className="h-3.5 w-3.5" /> Record Balance (
+              {rupee(pendingPay.balance_amount)})
+            </Button>
+          )}
+          {activeSub && (
+            <Button
+              size="sm"
+              onClick={() =>
+                onOpenUpgrade(
+                  activeSub,
+                  activeSub.type === "trial" && activeSub.status === "active"
+                    ? "convert"
+                    : "upgrade"
+                )
+              }
+            >
+              <ArrowUpCircle className="h-3.5 w-3.5" />{" "}
+              {activeSub.type === "trial"
+                ? "Convert to Package"
+                : "Renew / Upgrade"}
+            </Button>
+          )}
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={handleStatusToggle}
+            disabled={busy}
+          >
+            {client.status === "active" ? (
+              <>
+                <UserX className="h-3.5 w-3.5" /> Mark Inactive
+              </>
+            ) : (
+              <>
+                <UserCheck className="h-3.5 w-3.5" /> Reactivate
+              </>
+            )}
+          </Button>
+        </div>
+      </div>
+
+      <Card className="p-5">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2">
+              <Badge variant="wine">{client.code}</Badge>
+              <Badge variant={client.status === "active" ? "green" : "neutral"}>
+                {client.status.toUpperCase()}
+              </Badge>
+              <Badge variant="blue">{client.goal}</Badge>
+            </div>
+            <h2 className="mt-2 text-2xl font-bold">{client.name}</h2>
+            <p className="text-xs text-muted-foreground">
+              {client.phone} · {client.address || "No address"} · Source:{" "}
+              {client.lead_source}
+              {client.lead_source_detail ? ` (${client.lead_source_detail})` : ""}
+            </p>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3 text-right sm:grid-cols-4">
+            <div className="rounded-xl bg-accent/50 px-3 py-2">
+              <div className="text-[11px] text-muted-foreground">Lifetime Paid</div>
+              <div className="text-base font-bold text-primary">
+                {rupee(lifetimePaid)}
+              </div>
+            </div>
+            <div className="rounded-xl bg-amber-50 px-3 py-2">
+              <div className="text-[11px] text-muted-foreground">Outstanding</div>
+              <div className="text-base font-bold text-amber-800">
+                {rupee(balance)}
+              </div>
+            </div>
+            <div className="rounded-xl bg-muted px-3 py-2">
+              <div className="text-[11px] text-muted-foreground">Days Progress</div>
+              <div className="text-base font-bold">
+                {summary.delivered} / {activeSub?.duration_days ?? 0}
+              </div>
+              <div className="text-[10px] text-muted-foreground">
+                Rem: {summary.remaining}
+              </div>
+            </div>
+            <div className="rounded-xl bg-muted px-3 py-2">
+              <div className="text-[11px] text-muted-foreground">
+                Start → Dynamic End
+              </div>
+              <div className="text-xs font-bold">
+                {activeSub ? ddmmyyyy(activeSub.start_date) : "—"}
+              </div>
+              <div className="text-xs font-bold text-primary">
+                → {activeSub ? ddmmyyyy(activeSub.end_date) : "—"}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {activeSub && (
+          <div className="mt-4 grid gap-3 border-t pt-4 sm:grid-cols-3">
+            {mealNames.map((mealName) => {
+              const c = perMealCounters[mealName];
+              return (
+                <div
+                  key={mealName}
+                  className="flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-xs"
+                >
+                  <div>
+                    <div className="font-bold text-foreground">{mealName}</div>
+                    <div className="text-muted-foreground">
+                      Total boxes: {c.total}
+                    </div>
+                  </div>
+                  <div className="flex gap-2 font-semibold">
+                    <span className="text-emerald-700">✓ {c.delivered}</span>
+                    <span className="text-amber-700">Skip {c.skipped}</span>
+                    <span className="text-rose-700">Rej {c.rejected}</span>
+                    <span className="text-muted-foreground">Rem {c.upcoming}</span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Card>
+
+      {/* Exact reference PlanTracker 26-Box Grid */}
+      {activeSub && (
+        <Card className="p-5">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-base font-bold">
+                Plan Tracker ({activeSub.type.toUpperCase()} · {activeSub.duration_days} Days)
+              </h3>
+              <p className="text-xs text-muted-foreground">
+                Click any box to mark Delivered (✓), Skipped (extends End Date +1 day), or Rejected
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-3 text-[11px] text-muted-foreground">
+              <span className="flex items-center gap-1">
+                <span className="size-3 rounded border border-day-done bg-day-done" /> Delivered
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="size-3 rounded border border-day-skip bg-day-skip" /> Skipped (+1d)
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="size-3 rounded border border-day-reject bg-day-reject" /> Rejected
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="size-3 rounded border border-primary/20 bg-day-upcoming" /> Pending
+              </span>
+              <span className="flex items-center gap-1">
+                <span className="size-3 rounded border border-dashed border-foreground/50" /> Carried forward
+              </span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(2.75rem,1fr))] gap-1.5">
+            {days.map((d) => {
+              const st = dayStatus(d);
+              const boxCls =
+                st === "delivered"
+                  ? "bg-day-done text-primary-foreground border-day-done"
+                  : st === "skipped"
+                    ? "bg-day-skip text-foreground border-day-skip"
+                    : st === "rejected"
+                      ? "bg-day-reject text-primary-foreground border-day-reject"
+                      : "bg-day-upcoming text-foreground border-primary/20";
+
+              return (
+                <button
+                  key={d.date}
+                  type="button"
+                  onClick={() => setSelectedDay(d)}
+                  className={`flex aspect-square flex-col items-center justify-center rounded-lg border text-[11px] font-semibold leading-none transition hover:scale-[1.03] ${boxCls} ${
+                    d.carry ? "border-2 border-dashed border-foreground/50" : ""
+                  } ${d.date === today ? "ring-2 ring-ring ring-offset-1" : ""}`}
+                >
+                  <span>{st === "delivered" ? <Check className="h-3.5 w-3.5 stroke-[3]" /> : d.n}</span>
+                  <span className="mt-0.5 text-[9px] font-normal opacity-80">
+                    {d.date.slice(8)}/{d.date.slice(5, 7)}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </Card>
+      )}
+
+      <Card className="p-5">
+        <h3 className="mb-3 text-sm font-bold">Update History</h3>
+        <div className="space-y-2 text-xs">
+          {clientAudit.length === 0 ? (
+            <div className="text-muted-foreground">No updates yet.</div>
+          ) : (
+            clientAudit.slice(0, 15).map((log) => (
+              <div
+                key={log.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2"
+              >
+                <div>
+                  <span className="font-bold">{log.action}</span> ·{" "}
+                  <span className="text-muted-foreground">{log.details}</span>
+                </div>
+                <span className="text-[11px] text-muted-foreground">
+                  {log.created_at.slice(0, 16).replace("T", " ")}
+                </span>
+              </div>
+            ))
+          )}
+        </div>
+      </Card>
+
+      {selectedDay && (
+        <Modal
+          open
+          onClose={() => setSelectedDay(null)}
+          title={`Day ${selectedDay.n} · ${ddmmyyyy(selectedDay.date)} (${selectedDay.dayOfWeek})`}
+          subtitle={
+            selectedDay.carry
+              ? "Carried-forward delivery day from an earlier skipped meal"
+              : "Scheduled plan day"
+          }
+        >
+          <div className="space-y-3">
+            {selectedDay.meals.map((m) => (
+              <div
+                key={m.meal}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3"
+              >
+                <div>
+                  <div className="font-bold">{m.meal}</div>
+                  <div className="text-xs capitalize text-muted-foreground">
+                    Status: <strong>{m.status}</strong>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {m.status === "upcoming" ? (
+                    <>
+                      <Button
+                        size="sm"
+                        disabled={busy}
+                        onClick={() =>
+                          handleMealAction(selectedDay.date, m.mealType, "delivered")
+                        }
+                      >
+                        <Check className="h-3.5 w-3.5" /> Delivered
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={busy}
+                        onClick={() =>
+                          handleMealAction(selectedDay.date, m.mealType, "skipped")
+                        }
+                      >
+                        Skip (+1d)
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="danger"
+                        disabled={busy}
+                        onClick={() =>
+                          handleMealAction(selectedDay.date, m.mealType, "rejected")
+                        }
+                      >
+                        Reject
+                      </Button>
+                    </>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() =>
+                        handleMealAction(selectedDay.date, m.mealType, "undo")
+                      }
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" /> Undo ({m.status})
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+function UpgradeOrRenewModal({
+  data,
+  client,
+  sub,
+  mode,
+  onClose,
+}: {
+  data: TfbData;
+  client: ClientRecord;
+  sub: SubscriptionRecord;
+  mode: "convert" | "renew" | "upgrade";
+  onClose: () => void;
+}) {
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  const [durationDays, setDurationDays] = useState(26);
+  const [schedule, setSchedule] = useState<Schedule>("mon_to_sat");
+  const [startDate, setStartDate] = useState(
+    sub.end_date >= todayISO() ? addDays(sub.end_date, 1) : todayISO()
+  );
+  const [totalAmount, setTotalAmount] = useState(sub.package_amount || 0);
+  const [paidAmount, setPaidAmount] = useState(sub.package_amount || 0);
+  const [method, setMethod] = useState("UPI");
+  const [dueDate, setDueDate] = useState(addDays(todayISO(), 5));
+  const [customAllocation, setCustomAllocation] =
+    useState<CustomAllocationOverride | null>(null);
+
+  const boxes = durationDays * Math.max(1, sub.meals.length);
+  const splitPreview = calculatePaymentSplit({
+    amountPaid: paidAmount,
+    totalBoxes: boxes,
+    productRate: data.settings.productPerBox,
+    deliveryRate: data.settings.deliveryPerBox,
+    profitRate: defaultProfitPerBox(sub.meals.length, data.settings),
+    foodOpenPct: data.settings.foodOpenPct,
+    foodReservePct: data.settings.foodReservePct,
+  });
+
+  async function submit() {
+    if (
+      paidAmount > 0 &&
+      customAllocation &&
+      Math.abs(sumAllocation(customAllocation) - paidAmount) > 1
+    ) {
+      toast.error(
+        `Allocated total (${rupee(sumAllocation(customAllocation))}) must match Paid Amount (${rupee(paidAmount)}).`
+      );
+      return;
+    }
+    setBusy(true);
+    try {
+      await upgradeOrRenewSubscription({
+        client,
+        oldSub: sub,
+        mode,
+        settings: data.settings,
+        meals: sub.meals,
+        schedule,
+        durationDays,
+        startDate,
+        totalAmount,
+        paidAmount,
+        method,
+        dueDate: totalAmount - paidAmount > 0 ? dueDate : null,
+        customAllocation,
+      });
+      await qc.invalidateQueries({ queryKey: ["tfb-data"] });
+      toast.success(`${client.name} upgraded & activated!`);
+      onClose();
+    } catch (e: any) {
+      toast.error(e.message || "Failed to upgrade");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`${mode === "convert" ? "Convert Trial to Package" : "Upgrade / Renew Package"}: ${client.name}`}
+    >
+      <div className="space-y-3 text-sm">
+        <div className="grid grid-cols-3 gap-3">
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Duration
+            </label>
+            <input
+              type="number"
+              value={durationDays}
+              onChange={(e) => {
+                setDurationDays(Number(e.target.value) || 26);
+                setCustomAllocation(null);
+              }}
+              className="mt-1 w-full rounded-xl border px-3 py-2"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Schedule
+            </label>
+            <select
+              value={schedule}
+              onChange={(e) => setSchedule(e.target.value as Schedule)}
+              className="mt-1 w-full rounded-xl border bg-card px-3 py-2"
+            >
+              <option value="mon_to_fri">Mon–Fri</option>
+              <option value="mon_to_sat">Mon–Sat</option>
+            </select>
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Start Date
+            </label>
+            <input
+              type="date"
+              value={startDate}
+              onChange={(e) => setStartDate(e.target.value)}
+              className="mt-1 w-full rounded-xl border px-3 py-2"
+            />
+          </div>
+        </div>
+
+        <div className="rounded-xl bg-muted/60 px-3 py-2 text-xs">
+          New End Date:{" "}
+          <strong>
+            {ddmmyyyy(computeEndDate(startDate, durationDays, schedule))}
+          </strong>
+        </div>
+
+        <div className="grid grid-cols-3 gap-3">
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Total Amount (₹)
+            </label>
+            <input
+              type="number"
+              value={totalAmount}
+              onChange={(e) => setTotalAmount(Number(e.target.value) || 0)}
+              className="mt-1 w-full rounded-xl border px-3 py-2 font-semibold"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Paid Amount (₹)
+            </label>
+            <input
+              type="number"
+              value={paidAmount}
+              onChange={(e) => {
+                setPaidAmount(Number(e.target.value) || 0);
+                setCustomAllocation(null);
+              }}
+              className="mt-1 w-full rounded-xl border px-3 py-2 font-semibold text-emerald-700"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Method
+            </label>
+            <select
+              value={method}
+              onChange={(e) => setMethod(e.target.value)}
+              className="mt-1 w-full rounded-xl border bg-card px-3 py-2"
+            >
+              {PAYMENT_METHODS.map((pm) => (
+                <option key={pm} value={pm}>
+                  {pm}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {totalAmount - paidAmount > 0 && (
+          <div className="w-48">
+            <label className="text-xs font-semibold text-muted-foreground">
+              Due Date
+            </label>
+            <input
+              type="date"
+              value={dueDate}
+              onChange={(e) => setDueDate(e.target.value)}
+              className="mt-1 w-full rounded-xl border px-3 py-1.5 text-xs"
+            />
+          </div>
+        )}
+
+        <EditableAllocationPreview
+          boxes={boxes}
+          targetAmount={paidAmount}
+          autoSplit={splitPreview}
+          foodOpenPct={data.settings.foodOpenPct}
+          foodReservePct={data.settings.foodReservePct}
+          value={customAllocation}
+          onChange={setCustomAllocation}
+        />
+
+        <div className="flex justify-end gap-2 pt-2">
+          <Button variant="outline" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button onClick={submit} disabled={busy}>
+            Confirm & Split Funds
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function RecordBalanceModal({
+  data,
+  client,
+  payment,
+  onClose,
+}: {
+  data: TfbData;
+  client: ClientRecord;
+  payment: PaymentRecord;
+  onClose: () => void;
+}) {
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  const [amount, setAmount] = useState(payment.balance_amount);
+  const [paidOn, setPaidOn] = useState(todayISO());
+  const [method, setMethod] = useState("UPI");
+
+  async function submit() {
+    setBusy(true);
+    try {
+      const sub = data.subscriptions.find((s) => s.id === payment.subscription_id);
+      const priorAllocs = data.paymentAllocations.filter(
+        (a) => a.payment_id === payment.id && a.active
+      );
+      await recordBalancePayment({
+        client,
+        payment,
+        sub,
+        priorAllocs,
+        settings: data.settings,
+        amount,
+        paidOn,
+        method,
+      });
+      await qc.invalidateQueries({ queryKey: ["tfb-data"] });
+      toast.success(`Recorded ${rupee(amount)} payment & split funds!`);
+      onClose();
+    } catch (e: any) {
+      toast.error(e.message || "Payment failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`Record Balance Payment: ${client.name}`}
+      subtitle={`Outstanding Balance: ${rupee(payment.balance_amount)}`}
+    >
+      <div className="space-y-3 text-sm">
+        <div className="grid grid-cols-3 gap-3">
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Amount (₹)
+            </label>
+            <input
+              type="number"
+              max={payment.balance_amount}
+              value={amount}
+              onChange={(e) => setAmount(Number(e.target.value) || 0)}
+              className="mt-1 w-full rounded-xl border px-3 py-2 font-semibold"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Paid On
+            </label>
+            <input
+              type="date"
+              value={paidOn}
+              onChange={(e) => setPaidOn(e.target.value)}
+              className="mt-1 w-full rounded-xl border px-3 py-2"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Method
+            </label>
+            <select
+              value={method}
+              onChange={(e) => setMethod(e.target.value)}
+              className="mt-1 w-full rounded-xl border bg-card px-3 py-2"
+            >
+              {PAYMENT_METHODS.map((pm) => (
+                <option key={pm} value={pm}>
+                  {pm}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+        <div className="flex justify-end gap-2 pt-2">
+          <Button variant="outline" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button onClick={submit} disabled={busy}>
+            Save & Allocate
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}

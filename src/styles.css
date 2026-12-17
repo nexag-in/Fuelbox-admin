@@ -1,0 +1,193 @@
+@import "tailwindcss";
+
+@theme inline {
+  --font-sans: "Manrope", "Plus Jakarta Sans", "Figtree", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Sora", "Outfit", "Manrope", ui-sans-serif, system-ui, sans-serif;
+  --font-serif: "Playfair Display", Georgia, serif;
+  --font-kitchen-sans: "Figtree", ui-sans-serif, system-ui, sans-serif;
+  --font-kitchen-display: "Outfit", ui-sans-serif, system-ui, sans-serif;
+  --font-clients-sans: "Plus Jakarta Sans", system-ui, sans-serif;
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-ring-offset-background: var(--background);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+
+  /* Exact reference tokens from daily-meal-minder & thefuelbox-clients */
+  --color-forest: var(--forest);
+  --color-forest-deep: var(--forest-deep);
+  --color-forest-foreground: var(--forest-foreground);
+  --color-leaf: var(--leaf);
+  --color-wine: var(--wine);
+  --color-wine-foreground: var(--wine-foreground);
+  --color-day-done: var(--day-done);
+  --color-day-skip: var(--day-skip);
+  --color-day-reject: var(--day-reject);
+  --color-day-upcoming: var(--day-upcoming);
+}
+
+/* Default / Finance Flow White & Forest-Green Theme (fuelbox-finance-flow/src/styles.css) */
+:root {
+  --radius: 0.75rem;
+  --background: oklch(0.99 0.002 150);
+  --foreground: oklch(0.17 0.01 160);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.17 0.01 160);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.17 0.01 160);
+  --primary: oklch(0.38 0.09 158);
+  --primary-foreground: oklch(0.98 0.01 150);
+  --secondary: oklch(0.95 0.02 155);
+  --secondary-foreground: oklch(0.25 0.05 158);
+  --muted: oklch(0.965 0.006 155);
+  --muted-foreground: oklch(0.48 0.02 160);
+  --accent: oklch(0.93 0.04 155);
+  --accent-foreground: oklch(0.25 0.06 158);
+  --destructive: oklch(0.56 0.21 27);
+  --destructive-foreground: oklch(0.98 0 0);
+  --success: oklch(0.55 0.13 155);
+  --warning: oklch(0.72 0.15 75);
+  --warning-foreground: oklch(0.35 0.07 60);
+  --border: oklch(0.91 0.01 155);
+  --input: oklch(0.89 0.012 155);
+  --ring: oklch(0.45 0.09 158);
+  --chart-1: oklch(0.38 0.09 158);
+  --chart-2: oklch(0.62 0.13 150);
+  --chart-3: oklch(0.2 0.01 160);
+  --chart-4: oklch(0.75 0.13 85);
+  --chart-5: oklch(0.55 0.15 30);
+  --sidebar: oklch(0.16 0.012 160);
+  --sidebar-foreground: oklch(0.9 0.01 150);
+  --sidebar-primary: oklch(0.62 0.13 152);
+  --sidebar-primary-foreground: oklch(0.14 0.01 160);
+  --sidebar-accent: oklch(0.24 0.03 158);
+  --sidebar-accent-foreground: oklch(0.97 0.01 150);
+  --sidebar-border: oklch(0.26 0.02 160);
+  --sidebar-ring: oklch(0.62 0.13 152);
+  --shadow-card: 0 1px 2px oklch(0.2 0.02 160 / 0.04), 0 8px 24px -12px oklch(0.2 0.04 160 / 0.12);
+  --gradient-brand: linear-gradient(135deg, oklch(0.32 0.08 158), oklch(0.18 0.02 160));
+
+  /* Kitchen & Clients reference tokens */
+  --forest: oklch(0.36 0.06 160);
+  --forest-deep: oklch(0.3 0.055 161);
+  --forest-foreground: oklch(0.98 0.01 160);
+  --leaf: oklch(0.47 0.08 158);
+  --gradient-forest: linear-gradient(140deg, var(--forest-deep), var(--leaf));
+  --wine: oklch(0.25 0.07 10);
+  --wine-foreground: oklch(0.96 0.01 85);
+  --day-done: #2D6A4F;
+  --day-skip: #EAB308;
+  --day-reject: #DC2626;
+  --day-upcoming: #E8F3EE;
+}
+
+/* Exact theme override for Kitchen / Daily Meal Minder (daily-meal-minder/src/styles.css) */
+.theme-kitchen {
+  --radius: 0.875rem;
+  --background: oklch(0.982 0.007 160);
+  --foreground: oklch(0.27 0.05 162);
+  --primary: oklch(0.59 0.1 157);
+  --primary-foreground: oklch(1 0 0);
+  --secondary: oklch(0.95 0.025 158);
+  --secondary-foreground: oklch(0.36 0.06 160);
+  --muted: oklch(0.955 0.012 160);
+  --muted-foreground: oklch(0.5 0.03 160);
+  --accent: oklch(0.93 0.04 157);
+  --accent-foreground: oklch(0.36 0.06 160);
+  --border: oklch(0.91 0.02 160);
+  --input: oklch(0.89 0.02 160);
+  --warning: oklch(0.8 0.14 78);
+  --shadow-card: 0 1px 2px color-mix(in oklab, var(--forest) 8%, transparent), 0 6px 18px -8px color-mix(in oklab, var(--forest) 18%, transparent);
+  font-family: var(--font-kitchen-sans);
+}
+.theme-kitchen h1, .theme-kitchen h2, .theme-kitchen h3 {
+  font-family: var(--font-kitchen-display);
+}
+
+/* Exact theme override for Clients / Sales / Delivery (thefuelbox-clients/src/styles.css) */
+.theme-clients {
+  --radius: 1rem;
+  --background: oklch(0.982 0.008 88);
+  --foreground: oklch(0.24 0.03 30);
+  --primary: oklch(0.45 0.11 150);
+  --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.951 0.01 85);
+  --secondary-foreground: oklch(0.3 0.03 30);
+  --muted: oklch(0.951 0.01 85);
+  --muted-foreground: oklch(0.5 0.02 50);
+  --accent: oklch(0.93 0.04 150);
+  --accent-foreground: oklch(0.35 0.09 150);
+  --border: oklch(0.9 0.017 85);
+  --input: oklch(0.9 0.017 85);
+  --sidebar: oklch(1 0 0);
+  --sidebar-foreground: oklch(0.24 0.03 30);
+  --sidebar-border: oklch(0.9 0.017 85);
+  font-family: var(--font-clients-sans);
+}
+.theme-clients h1, .theme-clients h2, .theme-clients h3 {
+  font-family: var(--font-serif);
+}
+
+@layer base {
+  * {
+    border-color: var(--color-border);
+  }
+  body {
+    background-color: var(--color-background);
+    color: var(--color-foreground);
+    font-family: var(--font-sans);
+    -webkit-tap-highlight-color: transparent;
+  }
+  h1, h2, h3 {
+    font-family: var(--font-display);
+    letter-spacing: -0.02em;
+  }
+}
+
+@utility shadow-card {
+  box-shadow: var(--shadow-card);
+}
+@utility bg-brand {
+  background-image: var(--gradient-brand);
+}
+@utility bg-forest-gradient {
+  background-image: var(--gradient-forest);
+}
