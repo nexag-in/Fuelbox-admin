@@ -2223,3 +2223,22 @@ export async function deleteClientPermanently(client: ClientRecord) {
     `${client.name} (${client.code}) and all schedules, logs & payment records permanently removed`
   );
 }
+
+
+export async function deleteEnquiry(enquiry: EnquiryRecord) {
+  const { error } = await supabase
+    .from("enquiries")
+    .delete()
+    .eq("id", enquiry.id);
+  if (error) throw error;
+
+  await logAudit(
+    enquiry.converted_client_id ?? null,
+    null,
+    "Admin/Sales",
+    "Deleted Enquiry",
+    "enquiry",
+    enquiry.id,
+    `${enquiry.name} (${enquiry.phone} · ${enquiry.plan_type}, ₹${enquiry.final_total_price}) deleted`
+  );
+}

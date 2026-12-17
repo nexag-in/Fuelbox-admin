@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ArrowRightCircle, Calendar, Edit3, Filter, RefreshCw, Search } from "lucide-react";
+import { ArrowRightCircle, Calendar, Edit3, Filter, RefreshCw, Search, Trash2 } from "lucide-react";
 import {
   calculatePaymentSplit,
   defaultProfitPerBox,
@@ -34,6 +34,7 @@ import {
 } from "@/lib/schedule";
 import {
   convertEnquiryToClient,
+  deleteEnquiry,
   updateEnquiry,
   type EnquiryRecord,
   type TfbData,
@@ -49,6 +50,7 @@ export function EnquiryListAndConversion({
   data: TfbData;
   onConverted?: (clientId: string) => void;
 }) {
+  const qc = useQueryClient();
   const [preset, setPreset] = useState<DatePreset>("all");
   const [customFrom, setCustomFrom] = useState(addDays(todayISO(), -7));
   const [customTo, setCustomTo] = useState(todayISO());
@@ -59,6 +61,23 @@ export function EnquiryListAndConversion({
   const [editingEnquiry, setEditingEnquiry] = useState<EnquiryRecord | null>(
     null
   );
+  const [deleteTarget, setDeleteTarget] = useState<EnquiryRecord | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  async function confirmDeleteEnquiry() {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      await deleteEnquiry(deleteTarget);
+      await qc.invalidateQueries({ queryKey: ["tfb-data"] });
+      toast.success(`Deleted enquiry for ${deleteTarget.name}.`);
+      setDeleteTarget(null);
+    } catch (e: any) {
+      toast.error(e.message || "Failed to delete enquiry");
+    } finally {
+      setDeleting(false);
+    }
+  }
 
   const today = todayISO();
   const currentMonthPrefix = today.slice(0, 7);
@@ -249,6 +268,14 @@ export function EnquiryListAndConversion({
                         >
                           <Edit3 className="h-3.5 w-3.5" /> Edit
                         </Button>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          onClick={() => setDeleteTarget(enq)}
+                          title="Delete Enquiry"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
                         {enq.status !== "converted" ? (
                           <Button
                             size="sm"
@@ -290,6 +317,43 @@ export function EnquiryListAndConversion({
           onClose={() => setEditingEnquiry(null)}
         />
       )}
+
+      <Modal
+        open={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        title={`Delete Enquiry: ${deleteTarget?.name ?? ""}`}
+        subtitle="Permanent removal from Enquiries list"
+      >
+        <div className="space-y-4 text-sm">
+          <div className="rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-rose-950">
+            <p className="font-semibold">
+              Are you sure you want to permanently delete the enquiry for{" "}
+              {deleteTarget?.name}?
+            </p>
+            {deleteTarget?.status === "converted" && (
+              <p className="mt-1 text-xs text-rose-800">
+                Note: The converted client profile will stay intact; only this enquiry entry is deleted.
+              </p>
+            )}
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button
+              variant="outline"
+              onClick={() => setDeleteTarget(null)}
+              disabled={deleting}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              onClick={confirmDeleteEnquiry}
+              disabled={deleting}
+            >
+              <Trash2 className="h-3.5 w-3.5" /> Delete Enquiry
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }
