@@ -2045,7 +2045,7 @@ export function QuotationGenerator({
                           {rupee(m.scaledCost)}
                         </td>
                         <td className="p-2.5">
-                          {m.scaledMacros.protein}g P · {m.scaledMacros.calories} kcal
+                          {m.scaledMacros.protein}g P · {m.scaledMacros.carbs}g C · {m.scaledMacros.fiber}g Fib · {m.scaledMacros.fat}g F · {m.scaledMacros.calories} kcal
                         </td>
                         <td className="p-2.5">
                           {m.ingredients

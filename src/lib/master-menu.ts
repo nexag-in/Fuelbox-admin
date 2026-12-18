@@ -71,16 +71,146 @@ export const MEAL_LABEL_MAP: Record<MealType, MealName> = {
   dinner: "Dinner",
 };
 
-export const DAY_DAILY_TOTALS: Record<DayOfWeek, Macros> = {
-  Monday: { protein: 114, carbs: 238, fiber: 40.3, fat: 48, calories: 1843 },
-  Tuesday: { protein: 97.6, carbs: 279, fiber: 48.6, fat: 54.5, calories: 1987 },
-  Wednesday: { protein: 100.7, carbs: 271.4, fiber: 43, fat: 48.6, calories: 1879 },
-  Thursday: { protein: 90.5, carbs: 273, fiber: 46.3, fat: 14.6, calories: 1585 },
-  Friday: { protein: 88.1, carbs: 270.6, fiber: 31.8, fat: 58.4, calories: 1968 },
-  Saturday: { protein: 92, carbs: 189, fiber: 40.5, fat: 38.4, calories: 1455 },
-};
+export interface StandardIngredientSpec {
+  id: number;
+  name: string;
+  aliases: string[];
+  basisQty: number;
+  basisUnit: IngredientUnit;
+  basisLabel: string;
+  calories: number;
+  protein: number;
+  carbs: number;
+  fat: number;
+  fiber: number;
+}
 
-export const MASTER_MENU: MasterMeal[] = [
+/**
+ * Single Source of Truth: Standardized 25-Ingredient Nutrition Reference Table.
+ * Every meal's Calories, Protein, Carbs, Fat, and Fiber are summed directly from these values.
+ */
+export const STANDARD_INGREDIENT_NUTRITION: StandardIngredientSpec[] = [
+  { id: 1, name: "Chicken", aliases: ["chicken breast", "chicken"], basisQty: 100, basisUnit: "g", basisLabel: "100 g (cooked)", calories: 165, protein: 31.0, carbs: 0.0, fat: 3.6, fiber: 0.0 },
+  { id: 2, name: "Egg", aliases: ["egg", "eggs", "boiled egg"], basisQty: 1, basisUnit: "pcs", basisLabel: "1 pc (~50 g)", calories: 78, protein: 6.3, carbs: 0.6, fat: 5.3, fiber: 0.0 },
+  { id: 3, name: "Paneer", aliases: ["paneer"], basisQty: 100, basisUnit: "g", basisLabel: "100 g (raw)", calories: 265, protein: 18.3, carbs: 1.2, fat: 20.8, fiber: 0.0 },
+  { id: 4, name: "Soya", aliases: ["soya", "soya chunks"], basisQty: 100, basisUnit: "g", basisLabel: "100 g (dry)", calories: 345, protein: 52.0, carbs: 33.0, fat: 0.5, fiber: 13.0 },
+  { id: 5, name: "Dry Channa", aliases: ["dry channa", "black channa", "channa"], basisQty: 100, basisUnit: "g", basisLabel: "100 g (boiled)", calories: 164, protein: 8.9, carbs: 27.4, fat: 2.6, fiber: 7.6 },
+  { id: 6, name: "Green Gram", aliases: ["green gram", "moong"], basisQty: 100, basisUnit: "g", basisLabel: "100 g (boiled)", calories: 105, protein: 7.0, carbs: 19.2, fat: 0.4, fiber: 7.6 },
+  { id: 7, name: "Kidney Beans/Rajma", aliases: ["kidney beans/rajma", "kidney beans", "rajma"], basisQty: 100, basisUnit: "g", basisLabel: "100 g (boiled)", calories: 127, protein: 8.7, carbs: 22.8, fat: 0.5, fiber: 6.4 },
+  { id: 8, name: "Rice", aliases: ["rice", "white rice"], basisQty: 100, basisUnit: "g", basisLabel: "100 g (cooked)", calories: 130, protein: 2.7, carbs: 28.2, fat: 0.3, fiber: 0.4 },
+  { id: 9, name: "Oats", aliases: ["oats", "rolled oats"], basisQty: 100, basisUnit: "g", basisLabel: "100 g (dry)", calories: 380, protein: 13.5, carbs: 67.0, fat: 6.7, fiber: 10.2 },
+  { id: 10, name: "Aval", aliases: ["aval", "poha"], basisQty: 100, basisUnit: "g", basisLabel: "100 g (dry)", calories: 346, protein: 6.6, carbs: 77.3, fat: 1.2, fiber: 1.8 },
+  { id: 11, name: "Bread", aliases: ["bread", "whole wheat bread"], basisQty: 1, basisUnit: "pcs", basisLabel: "1 slice (~30 g)", calories: 75, protein: 3.6, carbs: 13.0, fat: 1.0, fiber: 1.9 },
+  { id: 12, name: "Chapati", aliases: ["chapati", "chapathi"], basisQty: 1, basisUnit: "pcs", basisLabel: "1 pc (~40 g)", calories: 105, protein: 3.1, carbs: 18.5, fat: 2.2, fiber: 2.5 },
+  { id: 13, name: "Ragi Dosa", aliases: ["ragi dosa"], basisQty: 1, basisUnit: "pcs", basisLabel: "1 pc (~60 g)", calories: 100, protein: 2.2, carbs: 18.5, fat: 2.0, fiber: 2.0 },
+  { id: 14, name: "Kambu Dosa", aliases: ["kambu dosa"], basisQty: 1, basisUnit: "pcs", basisLabel: "1 pc (~60 g)", calories: 105, protein: 2.8, carbs: 19.0, fat: 2.0, fiber: 2.0 },
+  { id: 15, name: "Green Gram Dosa", aliases: ["green gram dosa", "pesarattu"], basisQty: 1, basisUnit: "pcs", basisLabel: "1 pc (~60 g)", calories: 100, protein: 5.2, carbs: 15.0, fat: 2.0, fiber: 2.6 },
+  { id: 16, name: "Pancake", aliases: ["pancake", "pancakes"], basisQty: 1, basisUnit: "pcs", basisLabel: "1 pc (~40 g)", calories: 90, protein: 2.5, carbs: 13.5, fat: 3.0, fiber: 0.5 },
+  { id: 17, name: "Sweet Potato", aliases: ["sweet potato"], basisQty: 100, basisUnit: "g", basisLabel: "100 g (boiled)", calories: 90, protein: 2.0, carbs: 20.7, fat: 0.2, fiber: 3.3 },
+  { id: 18, name: "Fresh Fruits", aliases: ["fresh fruits", "fruits"], basisQty: 100, basisUnit: "g", basisLabel: "100 g (raw)", calories: 55, protein: 0.8, carbs: 14.0, fat: 0.2, fiber: 2.0 },
+  { id: 19, name: "Banana", aliases: ["banana"], basisQty: 1, basisUnit: "pcs", basisLabel: "1 pc (~118 g)", calories: 105, protein: 1.3, carbs: 27.0, fat: 0.4, fiber: 3.1 },
+  { id: 20, name: "Dates", aliases: ["dates", "date"], basisQty: 1, basisUnit: "pcs", basisLabel: "1 pc (~7-8 g)", calories: 21, protein: 0.2, carbs: 5.6, fat: 0.0, fiber: 0.6 },
+  { id: 21, name: "Nuts", aliases: ["nuts", "nuts & others"], basisQty: 100, basisUnit: "g", basisLabel: "100 g (raw/dry)", calories: 585, protein: 21.5, carbs: 19.5, fat: 50.0, fiber: 9.0 },
+  { id: 22, name: "Honey", aliases: ["honey"], basisQty: 1, basisUnit: "included", basisLabel: "1 tbsp (~21 g)", calories: 64, protein: 0.1, carbs: 17.3, fat: 0.0, fiber: 0.0 },
+  { id: 23, name: "Carrot & Peas", aliases: ["carrot & peas"], basisQty: 100, basisUnit: "g", basisLabel: "100 g (cooked)", calories: 58, protein: 2.7, carbs: 11.0, fat: 0.4, fiber: 3.8 },
+  { id: 24, name: "Keerai", aliases: ["keerai", "spinach", "greens"], basisQty: 100, basisUnit: "g", basisLabel: "100 g (cooked)", calories: 23, protein: 3.0, carbs: 3.8, fat: 0.3, fiber: 2.4 },
+  { id: 25, name: "Vegetables", aliases: ["vegetables", "mixed vegetables", "carrot/cucumber/onion & dressing", "vegetables & others", "vegetables & dressing"], basisQty: 100, basisUnit: "g", basisLabel: "100 g (raw salad avg)", calories: 30, protein: 1.3, carbs: 6.0, fat: 0.2, fiber: 2.2 },
+];
+
+export function getStandardIngredientPerUnit(
+  name: string,
+  unit: IngredientUnit
+): Pick<
+  MenuIngredient,
+  "proteinPerUnit" | "carbsPerUnit" | "fiberPerUnit" | "fatPerUnit" | "caloriesPerUnit"
+> {
+  const norm = name.trim().toLowerCase();
+  const spec = STANDARD_INGREDIENT_NUTRITION.find(
+    (s) => s.name.toLowerCase() === norm || s.aliases.includes(norm)
+  );
+  if (!spec) {
+    // Non-macro spices/condiments (Oil/Masala)
+    return {
+      proteinPerUnit: 0,
+      carbsPerUnit: 0,
+      fiberPerUnit: 0,
+      fatPerUnit: 0,
+      caloriesPerUnit: 0,
+    };
+  }
+
+  // Included servings on fixed meal templates (100g Mixed Veg salad, ~20g Nuts, 1 tbsp Honey)
+  if (unit === "included") {
+    if (spec.id === 21) {
+      // Nuts & Others: ~20g serving
+      const factor = 0.2;
+      return {
+        proteinPerUnit: Math.round(spec.protein * factor * 100) / 100,
+        carbsPerUnit: Math.round(spec.carbs * factor * 100) / 100,
+        fiberPerUnit: Math.round(spec.fiber * factor * 100) / 100,
+        fatPerUnit: Math.round(spec.fat * factor * 100) / 100,
+        caloriesPerUnit: Math.round(spec.calories * factor * 100) / 100,
+      };
+    }
+    // Mixed Vegetables included salad (100g) or Honey (1 tbsp)
+    return {
+      proteinPerUnit: spec.protein,
+      carbsPerUnit: spec.carbs,
+      fiberPerUnit: spec.fiber,
+      fatPerUnit: spec.fat,
+      caloriesPerUnit: spec.calories,
+    };
+  }
+
+  const divisor = spec.basisQty;
+  return {
+    proteinPerUnit: spec.protein / divisor,
+    carbsPerUnit: spec.carbs / divisor,
+    fiberPerUnit: spec.fiber / divisor,
+    fatPerUnit: spec.fat / divisor,
+    caloriesPerUnit: spec.calories / divisor,
+  };
+}
+
+export function sumIngredientsMacros(
+  ingredients: {
+    qty?: number;
+    scaledQty?: number;
+    unit: IngredientUnit;
+    proteinPerUnit: number;
+    carbsPerUnit: number;
+    fiberPerUnit: number;
+    fatPerUnit: number;
+    caloriesPerUnit: number;
+  }[]
+): Macros {
+  let protein = 0;
+  let carbs = 0;
+  let fiber = 0;
+  let fat = 0;
+  let calories = 0;
+
+  for (const ing of ingredients) {
+    const q = ing.scaledQty !== undefined ? ing.scaledQty : (ing.qty ?? 0);
+    const effectiveQty = ing.unit === "included" ? 1 : Math.max(0, q);
+    protein += effectiveQty * (ing.proteinPerUnit || 0);
+    carbs += effectiveQty * (ing.carbsPerUnit || 0);
+    fiber += effectiveQty * (ing.fiberPerUnit || 0);
+    fat += effectiveQty * (ing.fatPerUnit || 0);
+    calories += effectiveQty * (ing.caloriesPerUnit || 0);
+  }
+
+  const round1 = (n: number) => Math.round(n * 10) / 10;
+  return {
+    protein: round1(protein),
+    carbs: round1(carbs),
+    fiber: round1(fiber),
+    fat: round1(fat),
+    calories: Math.round(calories),
+  };
+}
+
+const RAW_MASTER_MENU: MasterMeal[] = [
   // ==================== MONDAY ====================
   {
     day: "Monday",
@@ -1598,6 +1728,34 @@ export const MASTER_MENU: MasterMeal[] = [
     ],
   },
 ];
+
+export const MASTER_MENU: MasterMeal[] = RAW_MASTER_MENU.map((meal) => {
+  const normalizedIngredients: MenuIngredient[] = meal.ingredients.map((ing) => ({
+    ...ing,
+    ...getStandardIngredientPerUnit(ing.name, ing.unit),
+  }));
+  return {
+    ...meal,
+    ingredients: normalizedIngredients,
+    macros: sumIngredientsMacros(normalizedIngredients),
+  };
+});
+
+export const DAY_DAILY_TOTALS: Record<DayOfWeek, Macros> = DAYS_OF_WEEK.reduce(
+  (acc, day) => {
+    const dayMeals = MASTER_MENU.filter((m) => m.day === day);
+    const round1 = (n: number) => Math.round(n * 10) / 10;
+    acc[day] = {
+      protein: round1(dayMeals.reduce((s, m) => s + m.macros.protein, 0)),
+      carbs: round1(dayMeals.reduce((s, m) => s + m.macros.carbs, 0)),
+      fiber: round1(dayMeals.reduce((s, m) => s + m.macros.fiber, 0)),
+      fat: round1(dayMeals.reduce((s, m) => s + m.macros.fat, 0)),
+      calories: Math.round(dayMeals.reduce((s, m) => s + m.macros.calories, 0)),
+    };
+    return acc;
+  },
+  {} as Record<DayOfWeek, Macros>
+);
 
 export function getMasterMeal(day: DayOfWeek, meal: MealType): MasterMeal {
   const found = MASTER_MENU.find((m) => m.day === day && m.meal === meal);

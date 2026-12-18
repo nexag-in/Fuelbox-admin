@@ -16,7 +16,16 @@ import {
   type CustomAllocationOverride,
   type FinAccount,
 } from "./finance";
-import { MASTER_MENU, type DayOfWeek, type MasterMeal, type MealType } from "./master-menu";
+import {
+  getStandardIngredientPerUnit,
+  MASTER_MENU,
+  STANDARD_INGREDIENT_NUTRITION,
+  sumIngredientsMacros,
+  type DayOfWeek,
+  type MasterMeal,
+  type MealType,
+  type MenuIngredient,
+} from "./master-menu";
 import type { ScaledMeal } from "./scaling";
 import {
   buildPlanDays,
@@ -450,12 +459,24 @@ export async function fetchAllTfbData(): Promise<TfbData> {
   const masterMenu = MASTER_MENU.map((m) => {
     const ov = menuOverrides.find((o) => o.day === m.day && o.meal === m.meal);
     if (!ov) return m;
+    const rawIngredients: MenuIngredient[] = Array.isArray(ov.ingredients_json)
+      ? ov.ingredients_json
+      : m.ingredients;
+    const ingredients: MenuIngredient[] = rawIngredients.map((ing) => {
+      const norm = (ing.name || "").trim().toLowerCase();
+      const isKnownStd = STANDARD_INGREDIENT_NUTRITION.some(
+        (s) => s.name.toLowerCase() === norm || s.aliases.includes(norm)
+      );
+      return isKnownStd
+        ? { ...ing, ...getStandardIngredientPerUnit(ing.name, ing.unit) }
+        : ing;
+    });
     return {
       ...m,
       title: ov.title,
       baseCost: Number(ov.base_cost),
-      ingredients: ov.ingredients_json,
-      macros: ov.macros_json,
+      ingredients,
+      macros: sumIngredientsMacros(ingredients),
     };
   });
 

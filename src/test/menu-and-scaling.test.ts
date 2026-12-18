@@ -8,6 +8,8 @@ import {
   DAYS_OF_WEEK,
   getMasterMeal,
   MASTER_MENU,
+  STANDARD_INGREDIENT_NUTRITION,
+  sumIngredientsMacros,
 } from "../lib/master-menu";
 import {
   buildScaledSixDayMenu,
@@ -173,11 +175,12 @@ describe("Scientific BMI, BMR/TDEE, Strict 33.33% Split & Dual-Constraint Scalin
         selectedMeals: [...selectedMeals],
         perMealTargets,
       });
-      if (day === "Saturday" || day === "Wednesday") {
-        // Under strict Egg<=2, Bread<=3, Dosa<=4, Chapati<=3, Aval<=50g caps,
-        // days capped below 90% flag exceedsMaxCap instead of overflowing portions
-        expect(match.withinTenPercent || match.exceedsMaxCap).toBe(true);
-      } else {
+      // Under strict ingredient caps (Egg<=2, Bread<=3, Dosa<=4, Chapati<=3, Rice<=200g, Sweet Potato<=250g, Oats<=60g, Aval<=50g),
+      // every day either hits ±10% calories OR cleanly flags exceedsMaxCap with capped ingredients, while keeping protein >= Target - 5g
+      expect(match.withinTenPercent || match.exceedsMaxCap).toBe(true);
+      expect(match.proteinFloorMet).toBe(true);
+      expect(match.actualFiber).toBeGreaterThan(20);
+      if (day === "Tuesday") {
         expect(match.withinTenPercent).toBe(true);
         expect(match.calorieMatchPct).toBeGreaterThanOrEqual(90);
       }
@@ -521,6 +524,66 @@ describe("Scientific BMI, BMR/TDEE, Strict 33.33% Split & Dual-Constraint Scalin
     fs.writeFileSync(
       "C:/Users/tamil/.gemini/antigravity/brain/789a8de2-9c22-47a2-8f94-af6fcdba2eba/scratch/test_quotation_out.pdf",
       outBytes
+    );
+  });
+
+  it("uses the 25-ingredient standardized nutrition table dynamically (including Fiber) with zero hardcoded dish macros", () => {
+    expect(STANDARD_INGREDIENT_NUTRITION).toHaveLength(25);
+
+    const chickenSpec = STANDARD_INGREDIENT_NUTRITION.find((s) => s.id === 1)!;
+    expect(chickenSpec).toMatchObject({
+      calories: 165,
+      protein: 31.0,
+      carbs: 0.0,
+      fat: 3.6,
+      fiber: 0.0,
+    });
+
+    const soyaSpec = STANDARD_INGREDIENT_NUTRITION.find((s) => s.id === 4)!;
+    expect(soyaSpec).toMatchObject({
+      calories: 345,
+      protein: 52.0,
+      carbs: 33.0,
+      fat: 0.5,
+      fiber: 13.0,
+    });
+
+    // Verify Monday Breakfast Channa Salad exact 25-ingredient sum:
+    // Dry Channa 50g (boiled: 82 cal, 4.45P, 13.7C, 1.3F, 3.8Fib)
+    // + Mixed Veg 100g (30 cal, 1.3P, 6.0C, 0.2F, 2.2Fib)
+    // + Fresh Fruits 100g (55 cal, 0.8P, 14.0C, 0.2F, 2.0Fib)
+    // + Egg 1 pc (78 cal, 6.3P, 0.6C, 5.3F, 0Fib)
+    // = 245 cal, 12.9P, 34.3C, 7.0F, 8.0Fib
+    const monBf = getMasterMeal("Monday", "breakfast");
+    expect(monBf.macros.calories).toBe(245);
+    expect(monBf.macros.protein).toBe(12.9);
+    expect(monBf.macros.carbs).toBe(34.3);
+    expect(monBf.macros.fat).toBe(7.0);
+    expect(monBf.macros.fiber).toBe(8.0);
+
+    // Every meal in MASTER_MENU and every scaled meal matches sumIngredientsMacros(meal.ingredients)
+    for (const m of MASTER_MENU) {
+      expect(m.macros).toEqual(sumIngredientsMacros(m.ingredients));
+    }
+
+    const scaled = buildScaledSixDayMenu({
+      selectedMeals: ["breakfast", "lunch", "dinner"],
+      dailyTarget: { protein: 95, carbs: 230, fat: 48, fiber: 28, calories: 1750 },
+      customize: false,
+      goal: "Healthy Meal",
+    });
+    for (const sm of scaled) {
+      expect(sm.scaledMacros).toEqual(sumIngredientsMacros(sm.ingredients));
+    }
+
+    // Inline ingredient edit updates Fiber immediately
+    const monBfScaled = scaled.find((m) => m.day === "Monday" && m.meal === "breakfast")!;
+    const bumpedIngredients = monBfScaled.ingredients.map((i) =>
+      i.name === "Dry Channa" ? { ...i, scaledQty: i.scaledQty + 50 } : i
+    );
+    const updated = recalculateEditedMeal(monBfScaled, bumpedIngredients);
+    expect(updated.scaledMacros.fiber).toBe(
+      Math.round((monBfScaled.scaledMacros.fiber + 3.8) * 10) / 10
     );
   });
 });

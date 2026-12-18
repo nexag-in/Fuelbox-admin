@@ -2,6 +2,8 @@ import {
   DAY_DAILY_TOTALS,
   DAYS_OF_WEEK,
   MASTER_MENU,
+  getStandardIngredientPerUnit,
+  sumIngredientsMacros,
   type DayOfWeek,
   type Macros,
   type MasterMeal,
@@ -371,11 +373,7 @@ export function adaptMenuForDiet(
       costLabel: "₹40/100g",
       baseCost: roundMoney(qty * 0.4),
       macroRole: "protein",
-      proteinPerUnit: 0.52,
-      carbsPerUnit: 0.33,
-      fiberPerUnit: 0.13,
-      fatPerUnit: 0.01,
-      caloriesPerUnit: 3.45,
+      ...getStandardIngredientPerUnit("Soya", "g"),
       rawMaterialKey: "Soya",
     });
 
@@ -388,11 +386,7 @@ export function adaptMenuForDiet(
       costLabel: "₹60/100g",
       baseCost: roundMoney(qty * 0.6),
       macroRole: "protein",
-      proteinPerUnit: 0.19,
-      carbsPerUnit: 0.038,
-      fiberPerUnit: 0,
-      fatPerUnit: 0.2,
-      caloriesPerUnit: 2.65,
+      ...getStandardIngredientPerUnit("Paneer", "g"),
       rawMaterialKey: "Paneer",
     });
 
@@ -409,7 +403,7 @@ export function adaptMenuForDiet(
       const soyaQty = Math.max(25, Math.min(50, Math.round((removedProtein / 0.52) / 5) * 5));
       newIngredients.push(makeSoya(soyaQty));
     } else if (!alreadyHasPaneer) {
-      const paneerQty = Math.max(100, Math.min(180, Math.round((removedProtein / 0.19) / 5) * 5));
+      const paneerQty = Math.max(100, Math.min(180, Math.round((removedProtein / 0.183) / 5) * 5));
       newIngredients.push(makePaneer(paneerQty));
     } else {
       // Meal already has Paneer (e.g., Tuesday Lunch French Toast & Paneer): boost Paneer cleanly within 100..250g
@@ -422,42 +416,6 @@ export function adaptMenuForDiet(
           baseCost: roundMoney(nextQty * ing.unitCost),
         };
       });
-    }
-
-    // Recompute exact dish baseCost & macros from ingredient deltas
-    const removedIngs = meal.ingredients.filter(
-      (i) =>
-        i.rawMaterialKey === "Chicken" ||
-        (diet === "Pure Veg" && i.rawMaterialKey === "Egg")
-    );
-    let deltaP = 0;
-    let deltaC = 0;
-    let deltaFib = 0;
-    let deltaF = 0;
-    let deltaCal = 0;
-    for (const r of removedIngs) {
-      deltaP -= r.qty * r.proteinPerUnit;
-      deltaC -= r.qty * r.carbsPerUnit;
-      deltaFib -= r.qty * r.fiberPerUnit;
-      deltaF -= r.qty * r.fatPerUnit;
-      deltaCal -= r.qty * r.caloriesPerUnit;
-    }
-    for (const n of newIngredients) {
-      const orig = meal.ingredients.find((o) => o.id === n.id);
-      if (!orig) {
-        deltaP += n.qty * n.proteinPerUnit;
-        deltaC += n.qty * n.carbsPerUnit;
-        deltaFib += n.qty * n.fiberPerUnit;
-        deltaF += n.qty * n.fatPerUnit;
-        deltaCal += n.qty * n.caloriesPerUnit;
-      } else if (orig.qty !== n.qty) {
-        const diff = n.qty - orig.qty;
-        deltaP += diff * n.proteinPerUnit;
-        deltaC += diff * n.carbsPerUnit;
-        deltaFib += diff * n.fiberPerUnit;
-        deltaF += diff * n.fatPerUnit;
-        deltaCal += diff * n.caloriesPerUnit;
-      }
     }
 
     const titleMap: Record<string, string> = {
@@ -488,13 +446,7 @@ export function adaptMenuForDiet(
       ...meal,
       title: titleMap[meal.title] ?? meal.title,
       baseCost: newBaseCost,
-      macros: {
-        protein: roundOne(Math.max(1, meal.macros.protein + deltaP)),
-        carbs: roundOne(Math.max(1, meal.macros.carbs + deltaC)),
-        fiber: roundOne(Math.max(0.5, meal.macros.fiber + deltaFib)),
-        fat: roundOne(Math.max(0.5, meal.macros.fat + deltaF)),
-        calories: Math.max(50, Math.round(meal.macros.calories + deltaCal)),
-      },
+      macros: sumIngredientsMacros(newIngredients),
       ingredients: newIngredients,
     };
   });
@@ -685,31 +637,10 @@ export function scaleMealToTarget(
 }
 
 export function computeMealMacrosFromIngredients(
-  baseMacros: Macros,
+  _baseMacros: Macros,
   ings: ScaledIngredient[]
 ): Macros {
-  let deltaP = 0;
-  let deltaC = 0;
-  let deltaFiber = 0;
-  let deltaFat = 0;
-  let deltaCal = 0;
-  for (const ing of ings) {
-    const diff = ing.scaledQty - ing.qty;
-    if (diff !== 0) {
-      deltaP += diff * ing.proteinPerUnit;
-      deltaC += diff * ing.carbsPerUnit;
-      deltaFiber += diff * ing.fiberPerUnit;
-      deltaFat += diff * ing.fatPerUnit;
-      deltaCal += diff * ing.caloriesPerUnit;
-    }
-  }
-  return {
-    protein: roundOne(Math.max(0, baseMacros.protein + deltaP)),
-    carbs: roundOne(Math.max(0, baseMacros.carbs + deltaC)),
-    fiber: roundOne(Math.max(0, baseMacros.fiber + deltaFiber)),
-    fat: roundOne(Math.max(0, baseMacros.fat + deltaFat)),
-    calories: Math.max(0, Math.round(baseMacros.calories + deltaCal)),
-  };
+  return sumIngredientsMacros(ings);
 }
 
 export function recalculateEditedMeal(
@@ -734,10 +665,7 @@ export function recalculateEditedMeal(
   const scaledCost = roundMoney(
     normalized.reduce((s, i) => s + i.scaledCost, 0)
   );
-  const scaledMacros = computeMealMacrosFromIngredients(
-    meal.baseMacros,
-    normalized
-  );
+  const scaledMacros = sumIngredientsMacros(normalized);
   return {
     ...meal,
     title: nextTitle !== undefined ? nextTitle : meal.title,
@@ -753,30 +681,8 @@ export function removeEditedMealIngredient(
 ): ScaledMeal {
   const target = meal.ingredients[idxToRemove];
   if (!target || meal.ingredients.length <= 1) return meal;
-  // Remove baseline macro contribution so baseMacros stays accurate without the deleted item
-  const adjustedBase: Macros =
-    target.qty > 0
-      ? {
-          protein: roundOne(
-            Math.max(0, meal.baseMacros.protein - target.qty * target.proteinPerUnit)
-          ),
-          carbs: roundOne(
-            Math.max(0, meal.baseMacros.carbs - target.qty * target.carbsPerUnit)
-          ),
-          fiber: roundOne(
-            Math.max(0, meal.baseMacros.fiber - target.qty * target.fiberPerUnit)
-          ),
-          fat: roundOne(
-            Math.max(0, meal.baseMacros.fat - target.qty * target.fatPerUnit)
-          ),
-          calories: Math.max(
-            0,
-            Math.round(meal.baseMacros.calories - target.qty * target.caloriesPerUnit)
-          ),
-        }
-      : meal.baseMacros;
   const remaining = meal.ingredients.filter((_, i) => i !== idxToRemove);
-  return recalculateEditedMeal({ ...meal, baseMacros: adjustedBase }, remaining);
+  return recalculateEditedMeal(meal, remaining);
 }
 
 export interface MealMacroAllocationInput {
@@ -912,7 +818,6 @@ export function buildScaledSixDayMenu(
           const step = ing.unit === "pcs" ? 1 : 5;
           const nextQty = Math.min(maxQty, ing.scaledQty + step);
           if (nextQty > ing.scaledQty) {
-            const diff = nextQty - ing.scaledQty;
             meal.ingredients[iIdx] = {
               ...ing,
               scaledQty: nextQty,
@@ -923,13 +828,7 @@ export function buildScaledSixDayMenu(
             meal.scaledCost = roundMoney(
               meal.ingredients.reduce((s, x) => s + x.scaledCost, 0)
             );
-            meal.scaledMacros = {
-              protein: roundOne(meal.scaledMacros.protein + diff * ing.proteinPerUnit),
-              carbs: roundOne(meal.scaledMacros.carbs + diff * ing.carbsPerUnit),
-              fiber: roundOne(meal.scaledMacros.fiber + diff * ing.fiberPerUnit),
-              fat: roundOne(meal.scaledMacros.fat + diff * ing.fatPerUnit),
-              calories: Math.round(meal.scaledMacros.calories + diff * ing.caloriesPerUnit),
-            };
+            meal.scaledMacros = sumIngredientsMacros(meal.ingredients);
             actualDayProtein = dayMeals.reduce(
               (s, m) => s + m.scaledMacros.protein,
               0
