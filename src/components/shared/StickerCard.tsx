@@ -1,5 +1,5 @@
 import React from "react";
-import type { MealType } from "@/lib/master-menu";
+import { getDisplayIngredients, type MealType } from "@/lib/master-menu";
 import type { ScaledMeal } from "@/lib/scaling";
 
 export const TFB_STICKER_PHONE = "+91 78100 29931";
@@ -33,12 +33,10 @@ export function isMealNonVeg(meal: ScaledMeal): boolean {
 }
 
 export function formatStickerIngredientsLine(meal: ScaledMeal): string {
-  return meal.ingredients
-    .filter((i) => i.unit === "included" || i.scaledQty > 0)
+  return getDisplayIngredients(meal.ingredients)
     .map((i) => {
-      if (i.unit === "included") return i.name;
-      if (i.unit === "pcs") return `${i.name} ${i.scaledQty}`;
-      return `${i.name} ${i.scaledQty} g`;
+      if (i.unit === "pcs") return `${i.name} ${i.qty}`;
+      return `${i.name} ${i.qty}g`;
     })
     .join(" · ");
 }

@@ -2,10 +2,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { PDFDocument } from "pdf-lib";
 import { describe, expect, it } from "vitest";
+import { formatStickerIngredientsLine } from "../components/shared/StickerCard";
 import { generateClientQuotationPdfBytes } from "../lib/pdf-export";
 import {
   DAY_DAILY_TOTALS,
   DAYS_OF_WEEK,
+  getDisplayIngredients,
   getMasterMeal,
   MASTER_MENU,
   STANDARD_INGREDIENT_NUTRITION,
@@ -776,5 +778,37 @@ describe("Scientific BMI, BMR/TDEE, Strict 33.33% Split & Dual-Constraint Scalin
     expect(tueDinner.scaledMacros.protein).toBeLessThanOrEqual(50);
     expect(tueDinner.ingredients.some((i) => i.name === "Egg" && i.scaledQty === 1)).toBe(true);
     expect(tueDinner.ingredients.some((i) => i.rawMaterialKey === "Chicken")).toBe(false);
+  });
+
+  it("strips filler/masala/oil/included labels from stickers and ingredient display while keeping costs intact", () => {
+    const monLunch = getMasterMeal("Monday", "lunch");
+    const scaled = scaleMealToTarget(monLunch, { protein: 52, calories: 700 }, "Healthy Meal");
+    const cleanLine = formatStickerIngredientsLine(scaled);
+
+    expect(cleanLine).not.toMatch(/masala|oil|onion|dressing|included|& others/i);
+    expect(cleanLine).toContain("Rice 200g");
+    expect(cleanLine).toContain("Carrot & Peas 100g");
+    expect(cleanLine).toContain("Fresh Fruits 100g");
+
+    for (const meal of MASTER_MENU) {
+      const displayList = getDisplayIngredients(meal.ingredients);
+      expect(displayList.length).toBeGreaterThan(0);
+      for (const d of displayList) {
+        expect(d.name).not.toMatch(/masala|oil|dressing|& others|included/i);
+        expect(["g", "pcs"]).toContain(d.unit);
+        expect(d.qty).toBeGreaterThan(0);
+      }
+      // Underlying meal baseCost remains untouched (includes oil/masala internal costs)
+      const internalSum = meal.ingredients.reduce((s, i) => s + i.baseCost, 0);
+      expect(internalSum).toBe(meal.baseCost);
+    }
+
+    // Core included items map to weighed 25-ingredient equivalents
+    const monBfDisplay = getDisplayIngredients(getMasterMeal("Monday", "breakfast").ingredients);
+    expect(monBfDisplay.some((i) => i.name === "Mixed Vegetables" && i.qty === 100 && i.unit === "g")).toBe(true);
+
+    const tueBfDisplay = getDisplayIngredients(getMasterMeal("Tuesday", "breakfast").ingredients);
+    expect(tueBfDisplay.some((i) => i.name === "Nuts" && i.qty === 20 && i.unit === "g")).toBe(true);
+    expect(tueBfDisplay.some((i) => i.name === "Honey" && i.qty === 21 && i.unit === "g")).toBe(true);
   });
 });

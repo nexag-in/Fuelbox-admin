@@ -31,6 +31,8 @@ import {
 import { StickerCard } from "@/components/shared/StickerCard";
 import {
   DAYS_OF_WEEK,
+  getDisplayIngredients,
+  getStandardIngredientPerUnit,
   MEAL_LABEL_MAP,
   type MealType,
 } from "@/lib/master-menu";
@@ -299,9 +301,24 @@ export function QuotationGenerator({
   const knownIngredientCatalog = useMemo(() => {
     const map = new Map<string, (typeof data.masterMenu)[number]["ingredients"][number]>();
     for (const meal of data.masterMenu) {
-      for (const ing of meal.ingredients) {
-        if (!map.has(ing.name.toLowerCase())) {
-          map.set(ing.name.toLowerCase(), ing);
+      for (const d of getDisplayIngredients(meal.ingredients)) {
+        const key = d.name.toLowerCase();
+        if (!map.has(key)) {
+          if (d.isIncludedCore) {
+            const perUnit = getStandardIngredientPerUnit(d.name, d.unit);
+            map.set(key, {
+              ...d.raw,
+              name: d.name,
+              qty: d.qty,
+              unit: d.unit,
+              unitCost: d.cost / Math.max(1, d.qty),
+              costLabel: d.costLabel,
+              baseCost: d.cost,
+              ...perUnit,
+            });
+          } else {
+            map.set(key, { ...d.raw, name: d.name });
+          }
         }
       }
     }
@@ -1600,10 +1617,10 @@ export function QuotationGenerator({
                                 </div>
 
                                 <div className="text-[11px] leading-relaxed text-foreground/80">
-                                  {m.ingredients
+                                  {getDisplayIngredients(m.ingredients)
                                     .map(
                                       (i) =>
-                                        `${i.name} (${formatIngredientQty(i.scaledQty, i.unit)})`
+                                        `${i.name} (${formatIngredientQty(i.qty, i.unit)})`
                                     )
                                     .join(", ")}
                                 </div>
@@ -1685,155 +1702,160 @@ export function QuotationGenerator({
                                 </span>
                               </div>
 
-                              {/* Inline Ingredient Rows with Steppers */}
+                              {/* Inline Ingredient Rows (25 Core Weighed Ingredients Only) */}
                               <div className="space-y-1.5">
-                                {m.ingredients.map((ing, idx) => {
-                                  const cap = INGREDIENT_PORTION_CAPS[ing.name];
-                                  const step =
-                                    ing.name === "Oats"
-                                      ? 30
-                                      : ing.unit === "pcs"
-                                        ? 1
-                                        : 5;
-                                  const minQty = cap ? cap.min : 0;
-                                  const maxQty = cap ? cap.max : undefined;
-                                  const clampEditorQty = (val: number) => {
-                                    const clampedLow = Math.max(minQty, val);
-                                    return maxQty !== undefined
-                                      ? Math.min(maxQty, clampedLow)
-                                      : clampedLow;
-                                  };
-                                  return (
-                                    <div
-                                      key={ing.id}
-                                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-card px-2.5 py-1.5 text-xs ring-1 ring-border/60"
-                                    >
-                                      <input
-                                        type="text"
-                                        value={ing.name}
-                                        onChange={(e) => {
-                                          const next = m.ingredients.map(
-                                            (it, i) =>
-                                              i === idx
-                                                ? { ...it, name: e.target.value }
-                                                : it
-                                          );
-                                          updateInlineMeal(
-                                            recalculateEditedMeal(m, next)
-                                          );
-                                        }}
-                                        className="min-w-[110px] flex-1 rounded border border-transparent bg-transparent px-1 py-0.5 text-xs font-medium text-foreground hover:border-border focus:border-primary focus:outline-none"
-                                      />
-                                      {cap && (
-                                        <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-                                          {cap.min}–{cap.max}
-                                          {ing.unit}
-                                        </span>
-                                      )}
-
-                                      <div className="flex items-center gap-1.5">
-                                        {ing.unit === "included" ? (
-                                          <span className="rounded-md bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
-                                            Included
+                                {getDisplayIngredients(m.ingredients).map(
+                                  (d, _vIdx, visibleList) => {
+                                    const ing = d.raw;
+                                    const idx = d.sourceIndex;
+                                    const cap = INGREDIENT_PORTION_CAPS[d.name];
+                                    const step =
+                                      d.name === "Oats"
+                                        ? 30
+                                        : d.unit === "pcs"
+                                          ? 1
+                                          : 5;
+                                    const minQty = cap ? cap.min : 0;
+                                    const maxQty = cap ? cap.max : undefined;
+                                    const clampEditorQty = (val: number) => {
+                                      const clampedLow = Math.max(minQty, val);
+                                      return maxQty !== undefined
+                                        ? Math.min(maxQty, clampedLow)
+                                        : clampedLow;
+                                    };
+                                    return (
+                                      <div
+                                        key={ing.id}
+                                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-card px-2.5 py-1.5 text-xs ring-1 ring-border/60"
+                                      >
+                                        <input
+                                          type="text"
+                                          value={d.isIncludedCore ? d.name : ing.name}
+                                          disabled={d.isIncludedCore}
+                                          onChange={(e) => {
+                                            const next = m.ingredients.map(
+                                              (it, i) =>
+                                                i === idx
+                                                  ? { ...it, name: e.target.value }
+                                                  : it
+                                            );
+                                            updateInlineMeal(
+                                              recalculateEditedMeal(m, next)
+                                            );
+                                          }}
+                                          className="min-w-[110px] flex-1 rounded border border-transparent bg-transparent px-1 py-0.5 text-xs font-medium text-foreground hover:border-border focus:border-primary focus:outline-none disabled:hover:border-transparent"
+                                        />
+                                        {cap && (
+                                          <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                                            {cap.min}–{cap.max}
+                                            {d.unit}
                                           </span>
-                                        ) : (
-                                          <div className="flex items-center rounded-lg border bg-background">
-                                            <button
-                                              type="button"
-                                              onClick={() => {
-                                                const nextQty = clampEditorQty(
-                                                  ing.scaledQty - step
-                                                );
-                                                const next = m.ingredients.map(
-                                                  (it, i) =>
-                                                    i === idx
-                                                      ? {
-                                                          ...it,
-                                                          scaledQty: nextQty,
-                                                        }
-                                                      : it
-                                                );
-                                                updateInlineMeal(
-                                                  recalculateEditedMeal(m, next)
-                                                );
-                                              }}
-                                              className="px-1.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-                                              title={`Decrease by ${step}${ing.unit}${cap ? ` (min ${cap.min}${ing.unit})` : ""}`}
-                                            >
-                                              <Minus className="h-3 w-3" />
-                                            </button>
-                                            <input
-                                              type="number"
-                                              min={minQty}
-                                              max={maxQty}
-                                              step={step}
-                                              value={ing.scaledQty}
-                                              onChange={(e) => {
-                                                const nextQty = clampEditorQty(
-                                                  Number(e.target.value) || 0
-                                                );
-                                                const next = m.ingredients.map(
-                                                  (it, i) =>
-                                                    i === idx
-                                                      ? {
-                                                          ...it,
-                                                          scaledQty: nextQty,
-                                                        }
-                                                      : it
-                                                );
-                                                updateInlineMeal(
-                                                  recalculateEditedMeal(m, next)
-                                                );
-                                              }}
-                                              className="w-12 bg-transparent text-center text-xs font-bold text-primary focus:outline-none"
-                                            />
-                                            <button
-                                              type="button"
-                                              onClick={() => {
-                                                const nextQty = clampEditorQty(
-                                                  ing.scaledQty + step
-                                                );
-                                                const next = m.ingredients.map(
-                                                  (it, i) =>
-                                                    i === idx
-                                                      ? {
-                                                          ...it,
-                                                          scaledQty: nextQty,
-                                                        }
-                                                      : it
-                                                );
-                                                updateInlineMeal(
-                                                  recalculateEditedMeal(m, next)
-                                                );
-                                              }}
-                                              className="px-1.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-                                              title={`Increase by ${step}${ing.unit}${cap ? ` (max ${cap.max}${ing.unit})` : ""}`}
-                                            >
-                                              <Plus className="h-3 w-3" />
-                                            </button>
-                                            <span className="border-l px-1.5 text-[10px] font-medium text-muted-foreground">
-                                              {ing.unit}
-                                            </span>
-                                          </div>
                                         )}
 
-                                        <button
-                                          type="button"
-                                          disabled={m.ingredients.length <= 1}
-                                          onClick={() =>
-                                            updateInlineMeal(
-                                              removeEditedMealIngredient(m, idx)
-                                            )
-                                          }
-                                          className="rounded p-1 text-muted-foreground hover:bg-rose-50 hover:text-rose-600 disabled:opacity-30"
-                                          title="Remove ingredient"
-                                        >
-                                          <Trash2 className="h-3 w-3" />
-                                        </button>
+                                        <div className="flex items-center gap-1.5">
+                                          {d.isIncludedCore ? (
+                                            <span className="rounded-md bg-muted px-2 py-0.5 text-[11px] font-semibold text-foreground">
+                                              {formatIngredientQty(d.qty, d.unit)}
+                                            </span>
+                                          ) : (
+                                            <div className="flex items-center rounded-lg border bg-background">
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  const nextQty = clampEditorQty(
+                                                    ing.scaledQty - step
+                                                  );
+                                                  const next = m.ingredients.map(
+                                                    (it, i) =>
+                                                      i === idx
+                                                        ? {
+                                                            ...it,
+                                                            scaledQty: nextQty,
+                                                          }
+                                                        : it
+                                                  );
+                                                  updateInlineMeal(
+                                                    recalculateEditedMeal(m, next)
+                                                  );
+                                                }}
+                                                className="px-1.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                                                title={`Decrease by ${step}${d.unit}${cap ? ` (min ${cap.min}${d.unit})` : ""}`}
+                                              >
+                                                <Minus className="h-3 w-3" />
+                                              </button>
+                                              <input
+                                                type="number"
+                                                min={minQty}
+                                                max={maxQty}
+                                                step={step}
+                                                value={ing.scaledQty}
+                                                onChange={(e) => {
+                                                  const nextQty = clampEditorQty(
+                                                    Number(e.target.value) || 0
+                                                  );
+                                                  const next = m.ingredients.map(
+                                                    (it, i) =>
+                                                      i === idx
+                                                        ? {
+                                                            ...it,
+                                                            scaledQty: nextQty,
+                                                          }
+                                                        : it
+                                                  );
+                                                  updateInlineMeal(
+                                                    recalculateEditedMeal(m, next)
+                                                  );
+                                                }}
+                                                className="w-12 bg-transparent text-center text-xs font-bold text-primary focus:outline-none"
+                                              />
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  const nextQty = clampEditorQty(
+                                                    ing.scaledQty + step
+                                                  );
+                                                  const next = m.ingredients.map(
+                                                    (it, i) =>
+                                                      i === idx
+                                                        ? {
+                                                            ...it,
+                                                            scaledQty: nextQty,
+                                                          }
+                                                        : it
+                                                  );
+                                                  updateInlineMeal(
+                                                    recalculateEditedMeal(m, next)
+                                                  );
+                                                }}
+                                                className="px-1.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                                                title={`Increase by ${step}${d.unit}${cap ? ` (max ${cap.max}${d.unit})` : ""}`}
+                                              >
+                                                <Plus className="h-3 w-3" />
+                                              </button>
+                                              <span className="border-l px-1.5 text-[10px] font-medium text-muted-foreground">
+                                                {d.unit}
+                                              </span>
+                                            </div>
+                                          )}
+
+                                          <button
+                                            type="button"
+                                            disabled={visibleList.length <= 1}
+                                            onClick={() =>
+                                              updateInlineMeal(
+                                                removeEditedMealIngredient(m, idx)
+                                              )
+                                            }
+                                            className="rounded p-1 text-muted-foreground hover:bg-rose-50 hover:text-rose-600 disabled:opacity-30"
+                                            title="Remove ingredient"
+                                          >
+                                            <Trash2 className="h-3 w-3" />
+                                          </button>
+                                        </div>
                                       </div>
-                                    </div>
-                                  );
-                                })}
+                                    );
+                                  }
+                                )}
 
                                 {addingToMealKey === mealKey ? (
                                   <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-dashed border-primary/40 bg-card p-1.5 text-xs">
@@ -2243,10 +2265,10 @@ export function QuotationGenerator({
                                     {m.scaledMacros.calories} kcal
                                   </td>
                                   <td className="p-2.5">
-                                    {m.ingredients
+                                    {getDisplayIngredients(m.ingredients)
                                       .map(
                                         (i) =>
-                                          `${i.name}: ${formatIngredientQty(i.scaledQty, i.unit)} (${rupee(i.scaledCost)})`
+                                          `${i.name}: ${formatIngredientQty(i.qty, i.unit)} (${rupee(i.cost)})`
                                       )
                                       .join(" | ")}
                                   </td>

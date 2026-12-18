@@ -210,6 +210,131 @@ export function sumIngredientsMacros(
   };
 }
 
+export interface DisplayIngredient<
+  T extends MenuIngredient = MenuIngredient,
+> {
+  sourceIndex: number;
+  name: string;
+  qty: number;
+  unit: "g" | "pcs";
+  cost: number;
+  costLabel: string;
+  isIncludedCore: boolean;
+  raw: T;
+}
+
+const CORE_SALAD_DISPLAY_ALIASES = new Set([
+  "carrot/cucumber/onion & dressing",
+  "vegetables & others",
+  "vegetables & dressing",
+]);
+
+/**
+ * Strips non-core filler items (Masala, Oil, Onion, Dressing, & Others, (Included))
+ * while mapping weighed core inclusions (Salad -> Mixed Vegetables 100g, Nuts -> 20g, Honey -> 21g).
+ * Underlying costs & nutrition in `meal.ingredients` stay 100% intact.
+ */
+export function getDisplayIngredients<
+  T extends MenuIngredient & { scaledQty?: number; scaledCost?: number },
+>(ingredients: T[]): DisplayIngredient<T>[] {
+  const out: DisplayIngredient<T>[] = [];
+  ingredients.forEach((ing, sourceIndex) => {
+    const rawName = (ing.name || "").trim();
+    const norm = rawName.toLowerCase();
+    const cost =
+      ing.scaledCost !== undefined ? ing.scaledCost : ing.baseCost;
+
+    if (CORE_SALAD_DISPLAY_ALIASES.has(norm)) {
+      const qty =
+        ing.unit === "included"
+          ? 100
+          : (ing.scaledQty !== undefined ? ing.scaledQty : ing.qty);
+      if (qty > 0) {
+        out.push({
+          sourceIndex,
+          name: "Mixed Vegetables",
+          qty,
+          unit: "g",
+          cost,
+          costLabel: "₹25/100g",
+          isIncludedCore: ing.unit === "included",
+          raw: ing,
+        });
+      }
+      return;
+    }
+
+    if (norm === "nuts & others" || norm === "nuts") {
+      const qty =
+        ing.unit === "included"
+          ? 20
+          : (ing.scaledQty !== undefined ? ing.scaledQty : ing.qty);
+      if (qty > 0) {
+        out.push({
+          sourceIndex,
+          name: "Nuts",
+          qty,
+          unit: "g",
+          cost,
+          costLabel: ing.costLabel === "Included" ? "₹100/100g" : ing.costLabel,
+          isIncludedCore: ing.unit === "included",
+          raw: ing,
+        });
+      }
+      return;
+    }
+
+    if (norm === "honey") {
+      const qty =
+        ing.unit === "included"
+          ? 21
+          : (ing.scaledQty !== undefined ? ing.scaledQty : ing.qty);
+      if (qty > 0) {
+        out.push({
+          sourceIndex,
+          name: "Honey",
+          qty,
+          unit: "g",
+          cost,
+          costLabel: ing.costLabel === "Included" ? "₹50/100g" : ing.costLabel,
+          isIncludedCore: ing.unit === "included",
+          raw: ing,
+        });
+      }
+      return;
+    }
+
+    // Omit all non-core fillers: Masala, Oil, Dressing, Onion, & Others, (Included)
+    if (
+      ing.unit === "included" ||
+      /\b(masala|oil|dressing|onion)\b/i.test(norm) ||
+      norm.includes("& others")
+    ) {
+      return;
+    }
+
+    const qty = ing.scaledQty !== undefined ? ing.scaledQty : ing.qty;
+    if (qty <= 0) return;
+
+    const cleanName = rawName
+      .replace(/\s*\(Included\)/gi, "")
+      .replace(/\s*&\s*Others/gi, "")
+      .trim();
+
+    out.push({
+      sourceIndex,
+      name: cleanName,
+      qty,
+      unit: ing.unit === "pcs" ? "pcs" : "g",
+      cost,
+      costLabel: ing.costLabel,
+      isIncludedCore: false,
+      raw: ing,
+    });
+  });
+  return out;
+}
+
 const RAW_MASTER_MENU: MasterMeal[] = [
   // ==================== MONDAY ====================
   {

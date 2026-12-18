@@ -32,6 +32,7 @@ import {
 } from "@/components/shared/EditableAllocationPreview";
 import {
   DAYS_OF_WEEK,
+  getDisplayIngredients,
   type IngredientUnit,
   type MacroRole,
 } from "@/lib/master-menu";
@@ -2475,10 +2476,10 @@ function ClientMenuModal({
                           </div>
 
                           <div className="mt-1.5 text-[11px] text-foreground/85">
-                            {m.ingredients
+                            {getDisplayIngredients(m.ingredients)
                               .map(
                                 (i) =>
-                                  `${i.name} (${formatIngredientQty(i.scaledQty, i.unit)})`
+                                  `${i.name} (${formatIngredientQty(i.qty, i.unit)})`
                               )
                               .join(", ")}
                           </div>
@@ -2776,7 +2777,10 @@ function EditClientMealModal({
           </div>
 
           <div className="max-h-64 space-y-2 overflow-auto pr-1">
-            {ingredients.map((ing, idx) => (
+            {getDisplayIngredients(ingredients).map((d, _vIdx, visibleList) => {
+              const ing = d.raw;
+              const idx = d.sourceIndex;
+              return (
               <div
                 key={ing.id}
                 className="grid items-end gap-2 rounded-xl border bg-card p-2.5 text-xs sm:grid-cols-12"
@@ -2784,42 +2788,43 @@ function EditClientMealModal({
                 <div className="sm:col-span-3">
                   <label className="text-[10px] text-muted-foreground">Name</label>
                   <input
-                    value={ing.name}
+                    value={d.isIncludedCore ? d.name : ing.name}
+                    disabled={d.isIncludedCore}
                     onChange={(e) =>
                       updateIngPatch(idx, { name: e.target.value })
                     }
-                    className="mt-0.5 w-full rounded-lg border px-2 py-1 font-medium"
+                    className="mt-0.5 w-full rounded-lg border px-2 py-1 font-medium disabled:bg-muted/40"
                   />
                 </div>
                 <div className="sm:col-span-2">
                   <label className="text-[10px] text-muted-foreground">
-                    Qty ({ing.unit})
+                    Qty ({d.unit})
                   </label>
                   <input
                     type="number"
                     step="1"
-                    disabled={ing.unit === "included"}
-                    value={ing.scaledQty}
+                    disabled={d.isIncludedCore}
+                    value={d.qty}
                     onChange={(e) =>
                       updateIngQty(idx, Number(e.target.value) || 0)
                     }
-                    className="mt-0.5 w-full rounded-lg border px-2 py-1 font-bold text-primary disabled:opacity-40"
+                    className="mt-0.5 w-full rounded-lg border px-2 py-1 font-bold text-primary disabled:opacity-70"
                   />
                 </div>
                 <div className="sm:col-span-2">
                   <label className="text-[10px] text-muted-foreground">Unit</label>
                   <select
-                    value={ing.unit}
+                    value={d.unit}
+                    disabled={d.isIncludedCore}
                     onChange={(e) =>
                       updateIngPatch(idx, {
                         unit: e.target.value as IngredientUnit,
                       })
                     }
-                    className="mt-0.5 w-full rounded-lg border bg-card px-1.5 py-1"
+                    className="mt-0.5 w-full rounded-lg border bg-card px-1.5 py-1 disabled:opacity-70"
                   >
                     <option value="g">g</option>
                     <option value="pcs">pcs</option>
-                    <option value="included">included</option>
                   </select>
                 </div>
                 <div className="sm:col-span-2">
@@ -2857,7 +2862,7 @@ function EditClientMealModal({
                 <div className="flex justify-end sm:col-span-1">
                   <button
                     type="button"
-                    disabled={ingredients.length <= 1}
+                    disabled={visibleList.length <= 1}
                     onClick={() => removeIngredientRow(idx)}
                     className="rounded-lg border p-1.5 text-rose-600 hover:bg-rose-50 disabled:opacity-30"
                     title="Remove ingredient"
@@ -2866,7 +2871,8 @@ function EditClientMealModal({
                   </button>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         </div>
 

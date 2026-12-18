@@ -34,6 +34,7 @@ import { AccountExpensePanel } from "@/components/shared/AccountExpensePanel";
 import { exportAccountWorkbook, exportClientsWorkbook } from "@/lib/excel-export";
 import { rupee } from "@/lib/finance";
 import {
+  getDisplayIngredients,
   MASTER_MENU,
   type IngredientUnit,
   type MacroRole,
@@ -411,10 +412,10 @@ function AdminMasterMenu({ data }: { data: TfbData }) {
                       {m.macros.fat}g / <strong>{m.macros.calories}</strong>
                     </td>
                     <td className="p-3 text-muted-foreground">
-                      {m.ingredients
+                      {getDisplayIngredients(m.ingredients)
                         .map(
                           (i) =>
-                            `${i.name} ${i.unit === "included" ? "" : `${i.qty}${i.unit} `}(${i.costLabel} = ₹${i.baseCost})`
+                            `${i.name} ${i.qty}${i.unit === "pcs" ? " pcs" : i.unit} (${i.costLabel} = ₹${i.cost})`
                         )
                         .join(", ")}
                     </td>

@@ -17,6 +17,7 @@ import { AccountExpensePanel } from "@/components/shared/AccountExpensePanel";
 import { rupee } from "@/lib/finance";
 import {
   DAYS_OF_WEEK,
+  getDisplayIngredients,
   getMasterMeal,
   MEAL_LABEL_MAP,
   MEAL_TYPES,
@@ -498,9 +499,9 @@ function KitchenMenuView({ data }: { data: TfbData }) {
               {m.macros.fiber}g · F: {m.macros.fat}g · {m.macros.calories} kcal
             </p>
             <ul className="mt-3 space-y-1 text-xs">
-              {m.ingredients.map((i) => (
+              {getDisplayIngredients(m.ingredients).map((i) => (
                 <li
-                  key={i.id}
+                  key={i.raw.id}
                   className="flex justify-between rounded-lg bg-muted px-3 py-1.5"
                 >
                   <span>{i.name}</span>
