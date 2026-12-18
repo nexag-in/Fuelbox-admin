@@ -670,4 +670,24 @@ describe("Scientific BMI, BMR/TDEE, Strict 33.33% Split & Dual-Constraint Scalin
       Math.round((monBfScaled.scaledMacros.fiber + 3.8) * 10) / 10
     );
   });
+
+  it("scales Paneer cleanly to custom Lunch target (45g P / 687 kcal) without inflating from Dinner or unchecked Breakfast", () => {
+    const customMenu = buildScaledSixDayMenu({
+      selectedMeals: ["lunch", "dinner"],
+      dailyTarget: { protein: 128, carbs: 454, fat: 86, fiber: 43, calories: 3100 },
+      customize: true,
+      customTargets: {
+        lunch: { protein: 45, carbs: 104, calories: 687 },
+        dinner: { protein: 45, carbs: 104, calories: 687 },
+      },
+      goal: "Weight Gain",
+      dietPreference: "Non-Veg",
+    });
+
+    const tueLunch = customMenu.find((m) => m.day === "Tuesday" && m.meal === "lunch")!;
+    const paneer = tueLunch.ingredients.find((i) => i.name === "Paneer")!;
+    expect(paneer.scaledQty).toBe(120);
+    expect(tueLunch.scaledMacros.protein).toBe(43.9);
+    expect(tueLunch.scaledMacros.calories).toBe(709);
+  });
 });

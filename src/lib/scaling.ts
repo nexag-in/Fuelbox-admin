@@ -840,17 +840,21 @@ export function buildScaledSixDayMenu(
       return false;
     };
 
-    let protGuard = 0;
-    while (actualDayProtein < expectedDayProtein - 5 && protGuard < 80) {
-      protGuard++;
-      // Tier 1: Prioritize Group A Protein-Primary items within caps
-      const steppedA = stepIngredientUp((ing) => ing.macroRole === "protein");
-      if (steppedA) continue;
-      // Tier 2: Only if all Group A items on that day are maxed out, use protein-bearing Group B staples (Dosa/Chapati/Bread/Oats) within caps
-      const steppedB = stepIngredientUp(
-        (ing) => ing.macroRole === "carb" && ing.name !== "Fresh Fruits"
-      );
-      if (!steppedB) break;
+    // Strict Day-Level Protein Floor Enforcement (33.33% daily split mode only):
+    // In Customize mode, each meal scales strictly to its own individual target without dumping another meal's deficit onto it.
+    if (!input.customize) {
+      let protGuard = 0;
+      while (actualDayProtein < expectedDayProtein - 5 && protGuard < 80) {
+        protGuard++;
+        // Tier 1: Prioritize Group A Protein-Primary items within caps
+        const steppedA = stepIngredientUp((ing) => ing.macroRole === "protein");
+        if (steppedA) continue;
+        // Tier 2: Only if all Group A items on that day are maxed out, use protein-bearing Group B staples (Dosa/Chapati/Bread/Oats) within caps
+        const steppedB = stepIngredientUp(
+          (ing) => ing.macroRole === "carb" && ing.name !== "Fresh Fruits"
+        );
+        if (!steppedB) break;
+      }
     }
 
     result.push(...dayMeals);

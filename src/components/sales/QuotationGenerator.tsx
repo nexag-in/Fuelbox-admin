@@ -208,7 +208,7 @@ export function QuotationGenerator({
     () =>
       buildScaledSixDayMenu(
         {
-          selectedMeals: ["breakfast", "lunch", "dinner"],
+          selectedMeals,
           dailyTarget: dailyTargets,
           customize: customizeSplit,
           goal,
@@ -217,7 +217,7 @@ export function QuotationGenerator({
         },
         data.masterMenu
       ),
-    [dailyTargets, customizeSplit, goal, dietPreference, customMealTargets, data.masterMenu]
+    [selectedMeals, dailyTargets, customizeSplit, goal, dietPreference, customMealTargets, data.masterMenu]
   );
 
   useEffect(() => {
