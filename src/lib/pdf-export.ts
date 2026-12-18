@@ -1,6 +1,6 @@
 import fontkit from "@pdf-lib/fontkit";
 import { jsPDF } from "jspdf";
-import fuelboxLogoUrl from "@/assets/fuelbox-logo.png";
+import fuelboxLogoUrl from "@/assets/sticker-logo.png";
 import {
   PDFDocument,
   appendBezierCurve,
@@ -656,9 +656,9 @@ export async function downloadCustomerStickersPdf(params: {
     doc.rect(x, y, cardW, 44, "F");
 
     if (logoImg) {
-      doc.setFillColor(255, 255, 255);
-      doc.roundedRect(x + 9, y + 9.5, 25, 25, 3, 3, "F");
-      doc.addImage(logoImg, "PNG", x + 11.5, y + 12, 20, 20);
+      doc.setFillColor(239, 235, 224);
+      doc.roundedRect(x + 8, y + 7, 30, 30, 3, 3, "F");
+      doc.addImage(logoImg, "PNG", x + 9, y + 8, 28, 28);
     }
 
     const headerCenterX = logoImg ? x + cardW / 2 + 12 : x + cardW / 2;

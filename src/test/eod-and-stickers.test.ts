@@ -394,7 +394,8 @@ describe("EOD Unlock Gate, Report Calculation & Sticker Updates", () => {
       })
     );
 
-    // Top-left brand logo present next to THE FUELBOX
+    // Top-left brand logo (uploaded sticker emblem) present next to THE FUELBOX
+    expect(html).toContain("sticker-logo.png");
     expect(html).toContain('alt="The FuelBox"');
     expect(html).toContain("THE FUELBOX");
     // Green indicator always used (no red indicator class)

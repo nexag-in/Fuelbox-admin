@@ -1,5 +1,5 @@
 import React from "react";
-import fuelboxLogo from "@/assets/fuelbox-logo.png";
+import fuelboxLogo from "@/assets/sticker-logo.png";
 import { getDisplayIngredients, type MealType } from "@/lib/master-menu";
 import type { ScaledMeal } from "@/lib/scaling";
 
@@ -61,7 +61,7 @@ export function StickerCard({
       {/* Top Dark Green Brand Banner with Top-Left Logo */}
       <div className="bg-[#19422c] px-3.5 py-3 text-white">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-white p-1 shadow-xs">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-[#efebe0] p-0.5 shadow-xs">
             <img
               src={fuelboxLogo}
               alt="The FuelBox"
