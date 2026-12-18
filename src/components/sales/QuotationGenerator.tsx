@@ -40,6 +40,7 @@ import {
 } from "@/lib/pdf-export";
 import {
   ACTIVITY_OPTIONS,
+  adaptMenuForDiet,
   buildScaledSixDayMenu,
   calculateOneMonthWeightProjection,
   calculateScaledPricing,
@@ -51,6 +52,7 @@ import {
   recalculateEditedMeal,
   removeEditedMealIngredient,
   resolvePerMealTargets,
+  scaleMealToTarget,
   type ActivityLevel,
   type DietPreference,
   type Gender,
@@ -237,6 +239,37 @@ export function QuotationGenerator({
     () => fullAll3Menu.filter((m) => selectedMeals.includes(m.meal)),
     [fullAll3Menu, selectedMeals]
   );
+
+  const internalAllMealsMenu = useMemo(() => {
+    const adapted = adaptMenuForDiet(data.masterMenu, dietPreference);
+    const mealOrder: MealType[] = ["breakfast", "lunch", "dinner"];
+    return DAYS_OF_WEEK.flatMap((day) =>
+      mealOrder.map((meal) => {
+        const active = scaledMenu.find((m) => m.day === day && m.meal === meal);
+        if (active) return { mealObj: active, isSelected: true };
+        const baseMeal = adapted.find((m) => m.day === day && m.meal === meal);
+        if (!baseMeal) return null;
+        return {
+          mealObj: scaleMealToTarget(
+            baseMeal,
+            perMealTargets[meal],
+            goal,
+            customizeSplit
+          ),
+          isSelected: false,
+        };
+      })
+    ).filter(
+      (x): x is { mealObj: ScaledMeal; isSelected: boolean } => Boolean(x)
+    );
+  }, [
+    data.masterMenu,
+    dietPreference,
+    scaledMenu,
+    perMealTargets,
+    goal,
+    customizeSplit,
+  ]);
 
   const planMatrix = useMemo(
     () =>
@@ -2039,44 +2072,196 @@ export function QuotationGenerator({
                 })}
               </div>
 
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead>
-                    <tr className="border-b bg-muted/60 text-muted-foreground">
-                      <th className="p-2.5">Day & Meal</th>
-                      <th className="p-2.5">Dish</th>
-                      <th className="p-2.5">Base Cost</th>
-                      <th className="p-2.5">Scaled Cost</th>
-                      <th className="p-2.5">Scaled Macros</th>
-                      <th className="p-2.5">Scaled Ingredients</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {scaledMenu.map((m) => (
-                      <tr key={`${m.day}-${m.meal}`} className="border-b">
-                        <td className="p-2.5 font-semibold">
-                          {m.day} · {m.mealLabel}
-                        </td>
-                        <td className="p-2.5">{m.title}</td>
-                        <td className="p-2.5">{rupee(m.baseCost)}</td>
-                        <td className="p-2.5 font-bold text-primary">
-                          {rupee(m.scaledCost)}
-                        </td>
-                        <td className="p-2.5">
-                          {m.scaledMacros.protein}g P · {m.scaledMacros.carbs}g C · {m.scaledMacros.fiber}g Fib · {m.scaledMacros.fat}g F · {m.scaledMacros.calories} kcal
-                        </td>
-                        <td className="p-2.5">
-                          {m.ingredients
-                            .map(
-                              (i) =>
-                                `${i.name}: ${formatIngredientQty(i.scaledQty, i.unit)} (${rupee(i.scaledCost)})`
-                            )
-                            .join(" | ")}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+              {/* Day-by-Day Internal Cost Breakdown (Each Day with Breakfast, Lunch & Dinner) */}
+              <div className="space-y-3">
+                {DAYS_OF_WEEK.map((day) => {
+                  const dayRows = internalAllMealsMenu.filter(
+                    (r) => r.mealObj.day === day
+                  );
+                  const selectedRows = dayRows.filter((r) => r.isSelected);
+                  const sumBaseFood = selectedRows.reduce(
+                    (s, r) => s + r.mealObj.baseCost,
+                    0
+                  );
+                  const sumScaledFood = selectedRows.reduce(
+                    (s, r) => s + r.mealObj.scaledCost,
+                    0
+                  );
+                  const sumBox = selectedRows.length * productPerBox;
+                  const sumDelivery = selectedRows.length * deliveryPerBox;
+                  const sumProfit = selectedRows.length * profitPerBox;
+                  const sumDayTotal =
+                    sumScaledFood + sumBox + sumDelivery + sumProfit;
+                  const sumP =
+                    Math.round(
+                      selectedRows.reduce(
+                        (s, r) => s + r.mealObj.scaledMacros.protein,
+                        0
+                      ) * 10
+                    ) / 10;
+                  const sumC =
+                    Math.round(
+                      selectedRows.reduce(
+                        (s, r) => s + r.mealObj.scaledMacros.carbs,
+                        0
+                      ) * 10
+                    ) / 10;
+                  const sumFib =
+                    Math.round(
+                      selectedRows.reduce(
+                        (s, r) => s + r.mealObj.scaledMacros.fiber,
+                        0
+                      ) * 10
+                    ) / 10;
+                  const sumF =
+                    Math.round(
+                      selectedRows.reduce(
+                        (s, r) => s + r.mealObj.scaledMacros.fat,
+                        0
+                      ) * 10
+                    ) / 10;
+                  const sumCal = selectedRows.reduce(
+                    (s, r) => s + r.mealObj.scaledMacros.calories,
+                    0
+                  );
+
+                  return (
+                    <div
+                      key={`internal-day-${day}`}
+                      className="overflow-hidden rounded-xl border bg-card"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/50 px-3 py-2 text-xs">
+                        <span className="font-bold text-primary">{day}</span>
+                        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                          <span className="text-muted-foreground">
+                            Food:{" "}
+                            <strong className="text-foreground">
+                              {rupee(sumScaledFood)}
+                            </strong>
+                          </span>
+                          <span className="text-muted-foreground">
+                            Box:{" "}
+                            <strong className="text-foreground">
+                              {rupee(sumBox)}
+                            </strong>
+                          </span>
+                          <span className="text-muted-foreground">
+                            Delivery:{" "}
+                            <strong className="text-foreground">
+                              {rupee(sumDelivery)}
+                            </strong>
+                          </span>
+                          <span className="text-muted-foreground">
+                            Profit:{" "}
+                            <strong className="text-foreground">
+                              {rupee(sumProfit)}
+                            </strong>
+                          </span>
+                          <Badge variant="green" className="px-2 py-0 text-[11px]">
+                            Day Total: {rupee(sumDayTotal)}
+                          </Badge>
+                        </div>
+                      </div>
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left text-xs">
+                          <thead>
+                            <tr className="border-b bg-muted/20 text-[11px] text-muted-foreground">
+                              <th className="p-2.5">Meal</th>
+                              <th className="p-2.5">Dish</th>
+                              <th className="p-2.5">Base</th>
+                              <th className="p-2.5">Scaled Food</th>
+                              <th className="p-2.5">Box / Del / Profit</th>
+                              <th className="p-2.5">Meal Total</th>
+                              <th className="p-2.5">Scaled Macros</th>
+                              <th className="p-2.5">Scaled Ingredients</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {dayRows.map(({ mealObj: m, isSelected }) => {
+                              const mealTotal =
+                                m.scaledCost +
+                                productPerBox +
+                                deliveryPerBox +
+                                profitPerBox;
+                              return (
+                                <tr
+                                  key={`${m.day}-${m.meal}`}
+                                  className={`border-b ${
+                                    isSelected ? "" : "bg-muted/20 opacity-60"
+                                  }`}
+                                >
+                                  <td className="p-2.5 font-semibold">
+                                    <div className="flex items-center gap-1.5">
+                                      <span>{m.mealLabel}</span>
+                                      <Badge
+                                        variant={isSelected ? "green" : "neutral"}
+                                        className="px-1.5 py-0 text-[9px]"
+                                      >
+                                        {isSelected ? "Selected" : "Unchecked"}
+                                      </Badge>
+                                    </div>
+                                  </td>
+                                  <td className="p-2.5 font-medium">{m.title}</td>
+                                  <td className="p-2.5">{rupee(m.baseCost)}</td>
+                                  <td className="p-2.5 font-bold text-primary">
+                                    {rupee(m.scaledCost)}
+                                  </td>
+                                  <td className="p-2.5 text-[11px] text-muted-foreground">
+                                    {rupee(productPerBox)} /{" "}
+                                    {rupee(deliveryPerBox)} /{" "}
+                                    {rupee(profitPerBox)}
+                                  </td>
+                                  <td className="p-2.5 font-semibold">
+                                    {rupee(mealTotal)}
+                                  </td>
+                                  <td className="p-2.5">
+                                    {m.scaledMacros.protein}g P ·{" "}
+                                    {m.scaledMacros.carbs}g C ·{" "}
+                                    {m.scaledMacros.fiber}g Fib ·{" "}
+                                    {m.scaledMacros.fat}g F ·{" "}
+                                    {m.scaledMacros.calories} kcal
+                                  </td>
+                                  <td className="p-2.5">
+                                    {m.ingredients
+                                      .map(
+                                        (i) =>
+                                          `${i.name}: ${formatIngredientQty(i.scaledQty, i.unit)} (${rupee(i.scaledCost)})`
+                                      )
+                                      .join(" | ")}
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                            <tr className="bg-accent/30 font-semibold">
+                              <td className="p-2.5" colSpan={2}>
+                                {day} Selected Total ({selectedRows.length}{" "}
+                                {selectedRows.length === 1 ? "meal" : "meals"})
+                              </td>
+                              <td className="p-2.5">{rupee(sumBaseFood)}</td>
+                              <td className="p-2.5 font-bold text-primary">
+                                {rupee(sumScaledFood)}
+                              </td>
+                              <td className="p-2.5 text-[11px]">
+                                {rupee(sumBox)} / {rupee(sumDelivery)} /{" "}
+                                {rupee(sumProfit)}
+                              </td>
+                              <td className="p-2.5 font-bold text-primary">
+                                {rupee(sumDayTotal)}
+                              </td>
+                              <td className="p-2.5">
+                                {sumP}g P · {sumC}g C · {sumFib}g Fib · {sumF}g
+                                F · {sumCal} kcal
+                              </td>
+                              <td className="p-2.5 text-[11px] text-muted-foreground">
+                                Sum of checked meals for {day}
+                              </td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
