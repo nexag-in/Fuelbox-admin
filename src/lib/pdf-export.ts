@@ -237,7 +237,7 @@ export function downloadCustomerStickersPdf(params: {
     doc.setFontSize(11.5);
     doc.text("THE FUELBOX", x + cardW / 2, y + 15, { align: "center" });
 
-    doc.setFont("times", "italic");
+    doc.setFont("helvetica", "normal");
     doc.setFontSize(7);
     doc.setTextColor(202, 217, 204);
     doc.text(TFB_STICKER_TAGLINE, x + cardW / 2, y + 26, { align: "center" });
@@ -254,7 +254,7 @@ export function downloadCustomerStickersPdf(params: {
     doc.text(clientTitle, x + 10, y + 58);
 
     const slotLabel = formatStickerSlotLabel(meal.meal);
-    doc.setFont("times", "italic");
+    doc.setFont("helvetica", "bold");
     doc.setFontSize(8);
     doc.setTextColor(25, 66, 44);
     doc.text(slotLabel, x + cardW - 25, y + 58, { align: "right" });
@@ -271,7 +271,7 @@ export function downloadCustomerStickersPdf(params: {
     doc.rect(x + cardW - 20, y + 50, 9.5, 9.5, "S");
     doc.circle(x + cardW - 15.25, y + 54.75, 2.5, "F");
 
-    doc.setFont("times", "bolditalic");
+    doc.setFont("helvetica", "bold");
     doc.setFontSize(7.5);
     doc.setTextColor(76, 95, 83);
     doc.text(`${goalLabel} · ${meal.day.toUpperCase()}`, x + 10, y + 70);
@@ -286,13 +286,13 @@ export function downloadCustomerStickersPdf(params: {
     doc.setFillColor(229, 238, 227);
     doc.rect(x, y + 76, cardW, 26, "F");
     const proteinStr = String(meal.scaledMacros.protein);
-    doc.setFont("times", "bold");
-    doc.setFontSize(16);
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(15.5);
     doc.setTextColor(25, 66, 44);
     doc.text(proteinStr, x + 10, y + 94);
     const pW = doc.getTextWidth(proteinStr);
 
-    doc.setFont("times", "italic");
+    doc.setFont("helvetica", "normal");
     doc.setFontSize(8.5);
     doc.text(" g protein", x + 10 + pW + 2, y + 93);
     const unitW = doc.getTextWidth(" g protein");
@@ -304,11 +304,11 @@ export function downloadCustomerStickersPdf(params: {
     doc.text("COOKED · PER BOX", x + 10 + pW + 2 + unitW + sepW, y + 93);
 
     // 4. Nutrition Table
-    doc.setFont("times", "bolditalic");
+    doc.setFont("helvetica", "bold");
     doc.setFontSize(7.5);
     doc.setTextColor(25, 66, 44);
     doc.text("NUTRITION · COOKED", x + 10, y + 114);
-    doc.setFont("times", "italic");
+    doc.setFont("helvetica", "normal");
     doc.setTextColor(106, 124, 112);
     doc.text("per box", x + cardW - 10, y + 114, { align: "right" });
 
@@ -316,7 +316,7 @@ export function downloadCustomerStickersPdf(params: {
     doc.setFontSize(8.5);
     doc.setTextColor(27, 46, 34);
     doc.text("CALORIES", x + 10, y + 130);
-    doc.setFont("times", "bolditalic");
+    doc.setFont("helvetica", "bold");
     doc.setFontSize(11);
     doc.text(`${meal.scaledMacros.calories} kcal`, x + cardW - 10, y + 130, {
       align: "right",
@@ -333,11 +333,11 @@ export function downloadCustomerStickersPdf(params: {
     ];
     macroPairs.forEach(([lbl, val], mIdx) => {
       const ry = y + 147 + mIdx * 14.5;
-      doc.setFont("times", "italic");
+      doc.setFont("helvetica", "normal");
       doc.setFontSize(8.5);
       doc.setTextColor(27, 46, 34);
       doc.text(lbl, x + 10, ry);
-      doc.setFont("times", "bolditalic");
+      doc.setFont("helvetica", "bold");
       doc.text(val, x + cardW - 10, ry, { align: "right" });
       if (mIdx < macroPairs.length - 1) {
         doc.setDrawColor(198, 211, 200);
@@ -355,12 +355,12 @@ export function downloadCustomerStickersPdf(params: {
     doc.setLineWidth(0.8);
     doc.line(x, y + 198, x + cardW, y + 198);
 
-    doc.setFont("times", "bolditalic");
+    doc.setFont("helvetica", "bold");
     doc.setFontSize(7);
     doc.setTextColor(25, 66, 44);
     doc.text("INGREDIENTS · COOKED WEIGHT", x + 10, y + 209);
 
-    doc.setFont("times", "bolditalic");
+    doc.setFont("helvetica", "normal");
     doc.setFontSize(7.8);
     doc.setTextColor(27, 46, 34);
     const ingText = formatStickerIngredientsLine(meal);

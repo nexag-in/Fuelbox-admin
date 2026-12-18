@@ -60,16 +60,16 @@ export function StickerCard({
   const ingredientsLine = formatStickerIngredientsLine(meal);
 
   return (
-    <div className="overflow-hidden rounded-xl border border-[#244c34]/35 bg-white font-serif shadow-sm">
+    <div className="overflow-hidden rounded-xl border border-[#244c34]/35 bg-white font-sans shadow-sm">
       {/* Top Dark Green Brand Banner */}
       <div className="bg-[#19422c] px-4 py-3 text-center text-white">
-        <div className="font-sans text-base font-medium tracking-[0.2em]">
+        <div className="text-base font-bold tracking-[0.2em]">
           THE FUELBOX
         </div>
-        <div className="mt-0.5 text-[9.5px] italic tracking-[0.22em] text-[#cad9cc]">
+        <div className="mt-0.5 text-[9.5px] font-medium tracking-[0.22em] text-[#cad9cc]">
           {TFB_STICKER_TAGLINE}
         </div>
-        <div className="mt-1 font-sans text-xs font-bold tracking-[0.08em]">
+        <div className="mt-1 text-xs font-bold tracking-[0.08em]">
           {TFB_STICKER_PHONE}
         </div>
       </div>
@@ -77,11 +77,11 @@ export function StickerCard({
       {/* Client Name, Goal, Meal Time & Veg/Non-Veg Symbol */}
       <div className="px-4 pt-3 pb-2.5">
         <div className="flex items-center justify-between gap-2">
-          <div className="truncate font-sans text-base font-bold text-[#1b2e22]">
+          <div className="truncate text-base font-bold text-[#1b2e22]">
             {customerName || "Customer"}
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <span className="text-[11px] font-medium italic tracking-[0.18em] text-[#19422c]">
+            <span className="text-[11px] font-semibold tracking-[0.18em] text-[#19422c]">
               {slotLabel}
             </span>
             <span
@@ -98,12 +98,12 @@ export function StickerCard({
             </span>
           </div>
         </div>
-        <div className="mt-0.5 flex items-center justify-between text-[10px] font-semibold italic tracking-[0.16em] text-[#4c5f53]">
+        <div className="mt-0.5 flex items-center justify-between text-[10px] font-semibold tracking-[0.14em] text-[#4c5f53]">
           <span>
             {goalLabel} · {meal.day.toUpperCase()}
           </span>
           {phone && phone !== "—" && (
-            <span className="font-sans not-italic tracking-normal text-[#6a7c70]">
+            <span className="font-normal tracking-normal text-[#6a7c70]">
               {phone}
             </span>
           )}
@@ -115,9 +115,9 @@ export function StickerCard({
         <span className="text-2xl font-bold leading-none text-[#19422c]">
           {meal.scaledMacros.protein}
         </span>
-        <span className="text-xs italic text-[#19422c]">g protein</span>
+        <span className="text-xs font-medium text-[#19422c]">g protein</span>
         <span className="text-[#9cb2a1]">|</span>
-        <span className="text-[10px] italic tracking-[0.14em] text-[#4a5e51]">
+        <span className="text-[10px] font-medium tracking-[0.12em] text-[#4a5e51]">
           COOKED · PER BOX
         </span>
       </div>
@@ -125,17 +125,17 @@ export function StickerCard({
       {/* Nutrition Table */}
       <div className="px-4 py-2.5">
         <div className="flex items-center justify-between text-[10px]">
-          <span className="font-bold italic tracking-[0.14em] text-[#19422c]">
+          <span className="font-bold tracking-[0.14em] text-[#19422c]">
             NUTRITION · COOKED
           </span>
-          <span className="italic text-[#6a7c70]">per box</span>
+          <span className="text-[#6a7c70]">per box</span>
         </div>
 
         <div className="mt-1.5 flex items-baseline justify-between border-b-[1.5px] border-[#19422c] pb-1.5">
-          <span className="font-sans text-[11px] font-medium tracking-[0.14em] text-[#1b2e22]">
+          <span className="text-[11px] font-medium tracking-[0.14em] text-[#1b2e22]">
             CALORIES
           </span>
-          <span className="text-base font-bold italic text-[#1b2e22]">
+          <span className="text-base font-bold text-[#1b2e22]">
             {meal.scaledMacros.calories} kcal
           </span>
         </div>
@@ -151,8 +151,8 @@ export function StickerCard({
               key={label}
               className="flex items-center justify-between py-1 text-[#1b2e22]"
             >
-              <span className="italic">{label}</span>
-              <span className="font-sans font-bold italic">{val}</span>
+              <span className="font-normal">{label}</span>
+              <span className="font-bold">{val}</span>
             </div>
           ))}
         </div>
@@ -160,10 +160,10 @@ export function StickerCard({
 
       {/* Bottom Ingredients Strip */}
       <div className="border-t border-[#3b6149] bg-[#f6f7ec] px-4 py-2.5">
-        <div className="text-[10px] font-bold italic tracking-[0.14em] text-[#19422c]">
+        <div className="text-[10px] font-bold tracking-[0.14em] text-[#19422c]">
           INGREDIENTS · COOKED WEIGHT
         </div>
-        <div className="mt-1 text-xs font-medium italic leading-relaxed text-[#1b2e22]">
+        <div className="mt-1 text-xs font-normal leading-relaxed text-[#1b2e22]">
           {ingredientsLine}
         </div>
       </div>
