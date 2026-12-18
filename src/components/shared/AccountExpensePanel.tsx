@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { AlertTriangle, Download, Edit3, LockOpen, Plus, Trash2 } from "lucide-react";
+import { AlertTriangle, Ban, CheckCircle2, Download, Edit3, LockOpen, Plus, RotateCcw, Trash2 } from "lucide-react";
 import { exportAccountWorkbook } from "@/lib/excel-export";
 import {
   DELIVERY_CATEGORIES,
@@ -16,6 +16,7 @@ import {
   addExpense,
   removeExpense,
   requestReserveUnlock,
+  setFoodNoExpenseForDate,
   updateExpense,
   type ExpenseRecord,
   type TfbData,
@@ -63,6 +64,36 @@ export function AccountExpensePanel({
   const accountExpenses = data.expenses.filter(
     (e) => e.account === account && e.status === "active"
   );
+  const foodExpsForDate =
+    account === "food"
+      ? accountExpenses.filter((e) => e.expense_date === expenseDate)
+      : [];
+  const checklistForDate =
+    account === "food"
+      ? data.dailyChecklists.find((c) => c.date === expenseDate)
+      : undefined;
+  const foodNoExpenseFlag = Boolean(checklistForDate?.food_no_expense);
+
+  async function handleToggleFoodNoExpense(nextVal: boolean) {
+    setBusy(true);
+    try {
+      await setFoodNoExpenseForDate({
+        date: expenseDate,
+        foodNoExpense: nextVal,
+        existingChecklist: checklistForDate,
+      });
+      await qc.invalidateQueries({ queryKey: ["tfb-data"] });
+      toast.success(
+        nextVal
+          ? `Marked "No Expense Today / Nothing Bought" for ${ddmmyyyy(expenseDate)}`
+          : `Cleared "No Expense Today" for ${ddmmyyyy(expenseDate)}`
+      );
+    } catch (err: any) {
+      toast.error(err.message || "Failed to update daily expense status");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function handleAddExpense(e: React.FormEvent) {
     e.preventDefault();
@@ -159,6 +190,64 @@ export function AccountExpensePanel({
 
   return (
     <div className="space-y-5">
+      {account === "food" && (
+        <Card
+          className={`p-4 shadow-card ${
+            foodExpsForDate.length > 0 || foodNoExpenseFlag
+              ? "border-emerald-300 bg-emerald-50/60"
+              : "border-amber-300 bg-amber-50/60"
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 text-sm">
+              {foodExpsForDate.length > 0 || foodNoExpenseFlag ? (
+                <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-700" />
+              ) : (
+                <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" />
+              )}
+              <div>
+                <div className="font-bold text-foreground">
+                  Daily Kitchen Expense Check · {ddmmyyyy(expenseDate)} (Unlocks EOD)
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  {foodExpsForDate.length > 0
+                    ? `${foodExpsForDate.length} purchase(s) logged (${rupee(foodExpsForDate.reduce((s, e) => s + e.amount, 0))}). EOD Kitchen gate completed.`
+                    : foodNoExpenseFlag
+                      ? "Marked as No Expense Today / Nothing Bought. EOD Kitchen gate completed."
+                      : "Required daily: Log today's Food purchase below OR click No Expense Today / Nothing Bought."}
+                </div>
+              </div>
+            </div>
+
+            {foodExpsForDate.length === 0 && (
+              <div className="flex items-center gap-2">
+                {foodNoExpenseFlag ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => handleToggleFoodNoExpense(false)}
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" /> Undo No Expense
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    disabled={busy}
+                    onClick={() => handleToggleFoodNoExpense(true)}
+                  >
+                    <Ban className="h-3.5 w-3.5" /> No Expense Today / Nothing Bought
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
+        </Card>
+      )}
+
       <div className="grid gap-5 lg:grid-cols-12">
         <Card className="p-5 shadow-card lg:col-span-5">
           <div className="mb-3 flex items-center justify-between">

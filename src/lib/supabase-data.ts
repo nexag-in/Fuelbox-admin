@@ -1623,6 +1623,36 @@ export async function saveDailyChecklist(params: {
   await logAudit(null, null, "Sales", "Saved Daily EOD Checklist", "daily_checklist", params.date, `Delivered: ${params.reportSnapshot?.deliveredTotal ?? 0}`);
 }
 
+export async function setFoodNoExpenseForDate(params: {
+  date: string;
+  foodNoExpense: boolean;
+  existingChecklist?: DailyChecklistRecord;
+}) {
+  const { error } = await supabase.from("daily_checklists").upsert({
+    date: params.date,
+    meals_updated: params.existingChecklist?.meals_updated ?? false,
+    food_expense_checked: false,
+    food_no_expense: params.foodNoExpense,
+    product_expense_checked:
+      params.existingChecklist?.product_expense_checked ?? false,
+    product_no_expense: params.existingChecklist?.product_no_expense ?? false,
+    closed_at: params.existingChecklist?.closed_at ?? null,
+    report_snapshot: params.existingChecklist?.report_snapshot ?? null,
+  });
+  if (error) throw error;
+  await logAudit(
+    null,
+    null,
+    "Kitchen",
+    params.foodNoExpense
+      ? "Marked No Food Expense Today"
+      : "Cleared No Food Expense Today",
+    "daily_checklist",
+    params.date,
+    `Date: ${params.date}`
+  );
+}
+
 function round2(n: number) {
   return Math.round(n * 100) / 100;
 }

@@ -1,4 +1,5 @@
 import React from "react";
+import fuelboxLogo from "@/assets/fuelbox-logo.png";
 import { getDisplayIngredients, type MealType } from "@/lib/master-menu";
 import type { ScaledMeal } from "@/lib/scaling";
 
@@ -43,7 +44,6 @@ export function formatStickerIngredientsLine(meal: ScaledMeal): string {
 
 export function StickerCard({
   customerName,
-  phone,
   goal,
   meal,
 }: {
@@ -52,27 +52,37 @@ export function StickerCard({
   goal?: string;
   meal: ScaledMeal;
 }) {
-  const nonVeg = isMealNonVeg(meal);
   const slotLabel = formatStickerSlotLabel(meal.meal);
   const goalLabel = formatStickerGoalLabel(goal);
   const ingredientsLine = formatStickerIngredientsLine(meal);
 
   return (
     <div className="overflow-hidden rounded-xl border border-[#244c34]/35 bg-white font-sans shadow-sm">
-      {/* Top Dark Green Brand Banner */}
-      <div className="bg-[#19422c] px-4 py-3 text-center text-white">
-        <div className="text-base font-bold tracking-[0.2em]">
-          THE FUELBOX
-        </div>
-        <div className="mt-0.5 text-[9.5px] font-medium tracking-[0.22em] text-[#cad9cc]">
-          {TFB_STICKER_TAGLINE}
-        </div>
-        <div className="mt-1 text-xs font-bold tracking-[0.08em]">
-          {TFB_STICKER_PHONE}
+      {/* Top Dark Green Brand Banner with Top-Left Logo */}
+      <div className="bg-[#19422c] px-3.5 py-3 text-white">
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-white p-1 shadow-xs">
+            <img
+              src={fuelboxLogo}
+              alt="The FuelBox"
+              className="h-full w-full object-contain"
+            />
+          </div>
+          <div className="min-w-0 flex-1 pr-8 text-center">
+            <div className="text-base font-bold tracking-[0.2em]">
+              THE FUELBOX
+            </div>
+            <div className="mt-0.5 text-[9.5px] font-medium tracking-[0.22em] text-[#cad9cc]">
+              {TFB_STICKER_TAGLINE}
+            </div>
+            <div className="mt-1 text-xs font-bold tracking-[0.08em]">
+              {TFB_STICKER_PHONE}
+            </div>
+          </div>
         </div>
       </div>
 
-      {/* Client Name, Goal, Meal Time & Veg/Non-Veg Symbol */}
+      {/* Client Name, Goal, Meal Time & Green Indicator */}
       <div className="px-4 pt-3 pb-2.5">
         <div className="flex items-center justify-between gap-2">
           <div className="truncate text-base font-bold text-[#1b2e22]">
@@ -83,16 +93,10 @@ export function StickerCard({
               {slotLabel}
             </span>
             <span
-              title={nonVeg ? "Non-Veg / Egg" : "Pure Veg"}
-              className={`flex h-4 w-4 items-center justify-center rounded-[2px] border-[1.5px] ${
-                nonVeg ? "border-[#9e2a2b]" : "border-[#196b3b]"
-              }`}
+              title="The FuelBox Meal"
+              className="flex h-4 w-4 items-center justify-center rounded-[2px] border-[1.5px] border-[#196b3b]"
             >
-              <span
-                className={`h-2 w-2 rounded-full ${
-                  nonVeg ? "bg-[#9e2a2b]" : "bg-[#196b3b]"
-                }`}
-              />
+              <span className="h-2 w-2 rounded-full bg-[#196b3b]" />
             </span>
           </div>
         </div>
@@ -100,11 +104,6 @@ export function StickerCard({
           <span>
             {goalLabel} · {meal.day.toUpperCase()}
           </span>
-          {phone && phone !== "—" && (
-            <span className="font-normal tracking-normal text-[#6a7c70]">
-              {phone}
-            </span>
-          )}
         </div>
       </div>
 

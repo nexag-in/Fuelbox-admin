@@ -4,13 +4,17 @@ import {
   ClipboardCheck,
   FilePlus2,
   ListChecks,
+  Share2,
   Users,
 } from "lucide-react";
 import { ClientsShell, type ClientsNavItem } from "@/components/shells/ClientsShell";
 import { QuotationGenerator } from "@/components/sales/QuotationGenerator";
 import { EnquiryListAndConversion } from "@/components/sales/EnquiryListAndConversion";
 import { ClientListAndProfile } from "@/components/sales/ClientProfileAndGrid";
-import { DailyChecklistAndReport } from "@/components/sales/DailyChecklistAndReport";
+import {
+  DailyStatusView,
+  EodReportView,
+} from "@/components/sales/DailyChecklistAndReport";
 import type { StaffSession, TfbData } from "@/lib/supabase-data";
 
 export function SalesDashboard({
@@ -38,7 +42,8 @@ export function SalesDashboard({
       badge: pendingEnqCount,
     },
     { to: "/sales/clients", label: "Clients & 26-Box", icon: Users },
-    { to: "/sales/daily", label: "Daily Status & EOD", icon: ClipboardCheck },
+    { to: "/sales/daily", label: "Daily Status", icon: ClipboardCheck },
+    { to: "/sales/eod", label: "EOD Report", icon: Share2 },
   ];
 
   return (
@@ -79,7 +84,8 @@ export function SalesDashboard({
               />
             }
           />
-          <Route path="daily" element={<DailyChecklistAndReport data={data} />} />
+          <Route path="daily" element={<DailyStatusView data={data} />} />
+          <Route path="eod" element={<EodReportView data={data} />} />
           <Route path="*" element={<Navigate to="/sales" replace />} />
         </Routes>
       </div>

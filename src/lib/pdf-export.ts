@@ -1,5 +1,6 @@
 import fontkit from "@pdf-lib/fontkit";
 import { jsPDF } from "jspdf";
+import fuelboxLogoUrl from "@/assets/fuelbox-logo.png";
 import {
   PDFDocument,
   appendBezierCurve,
@@ -20,7 +21,6 @@ import {
   formatStickerGoalLabel,
   formatStickerIngredientsLine,
   formatStickerSlotLabel,
-  isMealNonVeg,
 } from "@/components/shared/StickerCard";
 import type { MealType } from "./master-menu";
 import type { ScaledMeal, ThreeTierPlanPrices } from "./scaling";
@@ -609,12 +609,24 @@ export async function downloadClientQuotationPdf(
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
-export function downloadCustomerStickersPdf(params: {
+async function loadHtmlImage(src: string): Promise<HTMLImageElement | null> {
+  if (typeof Image === "undefined") return null;
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+export async function downloadCustomerStickersPdf(params: {
   customerName: string;
-  phone: string;
+  phone?: string;
   goal?: string;
   scaledMenu: ScaledMeal[];
 }) {
+  const logoImg = await loadHtmlImage(fuelboxLogoUrl);
   const doc = new jsPDF({ unit: "pt", format: "a4" });
   const cardW = 252;
   const cardH = 252;
@@ -639,25 +651,33 @@ export function downloadCustomerStickersPdf(params: {
     doc.setFillColor(255, 255, 255);
     doc.roundedRect(x, y, cardW, cardH, 6, 6, "F");
 
-    // 1. Dark green brand header
+    // 1. Dark green brand header with top-left FuelBox logo
     doc.setFillColor(25, 66, 44);
     doc.rect(x, y, cardW, 44, "F");
+
+    if (logoImg) {
+      doc.setFillColor(255, 255, 255);
+      doc.roundedRect(x + 9, y + 9.5, 25, 25, 3, 3, "F");
+      doc.addImage(logoImg, "PNG", x + 11.5, y + 12, 20, 20);
+    }
+
+    const headerCenterX = logoImg ? x + cardW / 2 + 12 : x + cardW / 2;
     doc.setTextColor(255, 255, 255);
     doc.setFont("helvetica", "bold");
     doc.setFontSize(11.5);
-    doc.text("THE FUELBOX", x + cardW / 2, y + 15, { align: "center" });
+    doc.text("THE FUELBOX", headerCenterX, y + 15, { align: "center" });
 
     doc.setFont("helvetica", "normal");
     doc.setFontSize(7);
     doc.setTextColor(202, 217, 204);
-    doc.text(TFB_STICKER_TAGLINE, x + cardW / 2, y + 26, { align: "center" });
+    doc.text(TFB_STICKER_TAGLINE, headerCenterX, y + 26, { align: "center" });
 
     doc.setFont("helvetica", "bold");
     doc.setFontSize(8.5);
     doc.setTextColor(255, 255, 255);
-    doc.text(TFB_STICKER_PHONE, x + cardW / 2, y + 37, { align: "center" });
+    doc.text(TFB_STICKER_PHONE, headerCenterX, y + 37, { align: "center" });
 
-    // 2. Client name, goal, slot & FSSAI Veg/Non-Veg mark
+    // 2. Client name, goal, slot & Green dot/box indicator (customer phone removed)
     doc.setTextColor(27, 46, 34);
     doc.setFont("helvetica", "bold");
     doc.setFontSize(10.5);
@@ -669,14 +689,8 @@ export function downloadCustomerStickersPdf(params: {
     doc.setTextColor(25, 66, 44);
     doc.text(slotLabel, x + cardW - 25, y + 58, { align: "right" });
 
-    const nonVeg = isMealNonVeg(meal);
-    if (nonVeg) {
-      doc.setDrawColor(158, 42, 43);
-      doc.setFillColor(158, 42, 43);
-    } else {
-      doc.setDrawColor(25, 107, 59);
-      doc.setFillColor(25, 107, 59);
-    }
+    doc.setDrawColor(25, 107, 59);
+    doc.setFillColor(25, 107, 59);
     doc.setLineWidth(1);
     doc.rect(x + cardW - 20, y + 50, 9.5, 9.5, "S");
     doc.circle(x + cardW - 15.25, y + 54.75, 2.5, "F");
@@ -685,12 +699,6 @@ export function downloadCustomerStickersPdf(params: {
     doc.setFontSize(7.5);
     doc.setTextColor(76, 95, 83);
     doc.text(`${goalLabel} · ${meal.day.toUpperCase()}`, x + 10, y + 70);
-    if (params.phone && params.phone !== "—") {
-      doc.setFont("helvetica", "normal");
-      doc.setFontSize(7);
-      doc.setTextColor(106, 124, 112);
-      doc.text(params.phone, x + cardW - 10, y + 70, { align: "right" });
-    }
 
     // 3. Sage Protein Highlight Strip
     doc.setFillColor(229, 238, 227);

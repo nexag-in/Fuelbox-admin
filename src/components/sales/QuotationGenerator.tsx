@@ -551,7 +551,7 @@ export function QuotationGenerator({
       });
 
       if (alsoStickers) {
-        downloadCustomerStickersPdf({
+        await downloadCustomerStickersPdf({
           customerName: name.trim(),
           phone: phone.trim(),
           goal,
@@ -1264,7 +1264,7 @@ export function QuotationGenerator({
                 onRatesChange={(nextRates) => {
                   setProductPerBox(nextRates.productRate);
                   setDeliveryPerBox(nextRates.deliveryRate);
-                  setProfitPerBox(nextRates.profitRate);
+                  setProfitPerBoxOverride(nextRates.profitRate);
                   setCustomAllocation(null);
                 }}
                 value={customAllocation}
@@ -1427,18 +1427,18 @@ export function QuotationGenerator({
                   <tbody>
                     {(
                       [
-                        ["breakfast", "Breakfast", mealTimes.breakfast, planMatrix.breakfast],
-                        ["lunch", "Lunch", mealTimes.lunch, planMatrix.lunch],
-                        ["dinner", "Dinner", mealTimes.dinner, planMatrix.dinner],
+                        ["breakfast", "Breakfast", "8 - 9 AM", planMatrix.breakfast],
+                        ["lunch", "Lunch", "1 - 2 PM", planMatrix.lunch],
+                        ["dinner", "Dinner", "8 - 9 PM", planMatrix.dinner],
                       ] as const
                     )
                       .filter(([key]) => planMatrix.selectedMeals.includes(key))
-                      .map(([key, lbl, tm, vals]) => (
+                      .map(([key, lbl, fixedWindow, vals]) => (
                         <tr key={key} className="border-b">
                           <td className="p-3 text-left">
                             <div className="font-bold">{lbl}</div>
                             <div className="text-[10px] text-muted-foreground">
-                              Delivered {tm}
+                              Delivered {fixedWindow}
                             </div>
                           </td>
                           <td className="p-3 text-sm font-bold text-primary">

@@ -17,6 +17,7 @@ import {
   Plus,
   RotateCcw,
   Settings,
+  Share2,
   ShieldCheck,
   Trash2,
   TrendingUp,
@@ -27,7 +28,10 @@ import {
 } from "lucide-react";
 import { FinanceShell, type FinanceNavItem } from "@/components/shells/FinanceShell";
 import { ClientListAndProfile } from "@/components/sales/ClientProfileAndGrid";
-import { DailyChecklistAndReport } from "@/components/sales/DailyChecklistAndReport";
+import {
+  DailyStatusView,
+  EodReportView,
+} from "@/components/sales/DailyChecklistAndReport";
 import { EnquiryListAndConversion } from "@/components/sales/EnquiryListAndConversion";
 import { QuotationGenerator } from "@/components/sales/QuotationGenerator";
 import { AccountExpensePanel } from "@/components/shared/AccountExpensePanel";
@@ -76,7 +80,8 @@ export function AdminDashboard({
       badge: pendingEnqCount,
     },
     { to: "/admin/clients", label: "Clients & 26-Box", icon: Users },
-    { to: "/admin/daily", label: "Daily Status & EOD", icon: ClipboardCheck },
+    { to: "/admin/daily", label: "Daily Status", icon: ClipboardCheck },
+    { to: "/admin/eod", label: "EOD Report", icon: Share2 },
     {
       to: "/admin/approvals",
       label: "30% Approvals",
@@ -122,7 +127,8 @@ export function AdminDashboard({
             />
           }
         />
-        <Route path="daily" element={<DailyChecklistAndReport data={data} />} />
+        <Route path="daily" element={<DailyStatusView data={data} />} />
+        <Route path="eod" element={<EodReportView data={data} />} />
         <Route path="approvals" element={<AdminApprovals data={data} />} />
         <Route
           path="clients"

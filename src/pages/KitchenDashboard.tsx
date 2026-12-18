@@ -39,6 +39,7 @@ import {
 } from "@/lib/schedule";
 import {
   markMealStatus,
+  setFoodNoExpenseForDate,
   unmarkMealStatus,
   type ClientRecord,
   type SubscriptionRecord,
@@ -205,8 +206,70 @@ function KitchenPrepView({ data }: { data: TfbData }) {
     }
   }
 
+  const foodExpsOnDate = data.expenses.filter(
+    (e) => e.status === "active" && e.account === "food" && e.expense_date === date
+  );
+  const checklistOnDate = data.dailyChecklists.find((c) => c.date === date);
+  const foodNoExpenseOnDate = Boolean(checklistOnDate?.food_no_expense);
+  const kitchenExpenseDone = foodExpsOnDate.length > 0 || foodNoExpenseOnDate;
+
+  async function markNoFoodExpense() {
+    setBusy(true);
+    try {
+      await setFoodNoExpenseForDate({
+        date,
+        foodNoExpense: !foodNoExpenseOnDate,
+        existingChecklist: checklistOnDate,
+      });
+      await qc.invalidateQueries({ queryKey: ["tfb-data"] });
+      toast.success(
+        !foodNoExpenseOnDate
+          ? "Marked No Expense Today / Nothing Bought!"
+          : "Cleared No Expense Today flag"
+      );
+    } catch (e: any) {
+      toast.error(e.message || "Update failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="space-y-4">
+      <div
+        className={cn(
+          "flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-3 text-xs",
+          kitchenExpenseDone
+            ? "border-emerald-300 bg-emerald-50/70 text-emerald-950"
+            : "border-amber-300 bg-amber-50/80 text-amber-950"
+        )}
+      >
+        <div>
+          <div className="font-bold">
+            Daily Food Expense Status · {fmtDay(date)}
+          </div>
+          <div className="opacity-85">
+            {foodExpsOnDate.length > 0
+              ? `Logged ${foodExpsOnDate.length} purchase(s) (${rupee(foodExpsOnDate.reduce((s, e) => s + e.amount, 0))})`
+              : foodNoExpenseOnDate
+                ? "Marked as No Expense Today / Nothing Bought"
+                : "Pending: Log purchases in 70% & Stock or mark No Expense Today"}
+          </div>
+        </div>
+        {foodExpsOnDate.length === 0 && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={markNoFoodExpense}
+            className="rounded-xl border border-current/25 bg-white px-3 py-1.5 text-xs font-bold shadow-xs hover:bg-muted disabled:opacity-50"
+          >
+            {foodNoExpenseOnDate
+              ? "Undo No Expense"
+              : "No Expense Today / Nothing Bought"}
+          </button>
+        )}
+      </div>
+
       <div className="-mx-4 flex items-center gap-2 overflow-x-auto px-4 pb-1">
         {[today, addDays(today, 1)].map((d, i) => (
           <button
