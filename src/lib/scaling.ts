@@ -9,7 +9,12 @@ import {
   type MenuIngredient,
 } from "./master-menu.ts";
 
-export type Goal = "Weight Loss" | "Weight Gain" | "Healthy Meal";
+export type Goal =
+  | "Weight Loss"
+  | "Weight Gain"
+  | "Muscle Gain"
+  | "Healthy Meal"
+  | "Maintenance Diet";
 export type Gender = "Male" | "Female";
 export type DietPreference = "Pure Veg" | "Eggetarian" | "Non-Veg";
 export type ActivityLevel =
@@ -184,7 +189,7 @@ export function calculateScientificNutrition(params: {
   if (params.goal === "Weight Loss") {
     const floor = gender === "Female" ? 1200 : 1500;
     calories = Math.max(floor, Math.round((tdee - 400) / 10) * 10);
-  } else if (params.goal === "Weight Gain") {
+  } else if (params.goal === "Weight Gain" || params.goal === "Muscle Gain") {
     const minGain = bmi < 18.5 ? 1900 : 1800;
     calories = Math.max(minGain, Math.round((tdee + 350) / 10) * 10);
   } else {
@@ -192,11 +197,13 @@ export function calculateScientificNutrition(params: {
   }
 
   const proteinFactor =
-    params.goal === "Weight Gain"
-      ? 1.6
-      : params.goal === "Weight Loss"
-        ? 1.8
-        : 1.2;
+    params.goal === "Muscle Gain"
+      ? 1.8
+      : params.goal === "Weight Gain"
+        ? 1.6
+        : params.goal === "Weight Loss"
+          ? 1.8
+          : 1.2;
   const protein = Math.round(w * proteinFactor);
 
   const fatPct = params.goal === "Weight Loss" ? 0.22 : 0.25;
@@ -239,7 +246,11 @@ export function calculateOneMonthWeightProjection(params: {
   const disclaimer =
     "Estimate/assumption based on ~7,700 kcal per kg of body weight; actual results vary with daily routine and meal adherence.";
 
-  if (params.goal === "Healthy Meal" || Math.abs(dailyCalorieDiff) < 100) {
+  if (
+    params.goal === "Healthy Meal" ||
+    params.goal === "Maintenance Diet" ||
+    Math.abs(dailyCalorieDiff) < 100
+  ) {
     return {
       dailyCalorieDiff,
       monthlyCalorieDiff,
@@ -539,7 +550,7 @@ export function scaleMealToTarget(
       ? targetMealMacros.calories
       : baseCal;
 
-  const isWeightGain = goal === "Weight Gain";
+  const isWeightGain = goal === "Weight Gain" || goal === "Muscle Gain";
   const isWeightLoss = goal === "Weight Loss";
 
   const minProteinRatio = isWeightGain && !customize ? 0.65 : 0.35;
@@ -1129,6 +1140,79 @@ export function calculateScaledPricing(params: {
     discountAmount,
     finalTotal,
     perBoxPrice: roundMoney(finalTotal / totalBoxes),
+  };
+}
+
+export interface ThreeTierPlanPrices {
+  trialDays: number;
+  breakfast: { trial: number; days22: number; days26: number };
+  lunch: { trial: number; days22: number; days26: number };
+  dinner: { trial: number; days22: number; days26: number };
+  all3Meals: { trial: number; days22: number; days26: number };
+}
+
+export function calculateThreeTierPlanMatrix(params: {
+  scaledMenu: ScaledMeal[];
+  trialDays: number;
+  productPerBox: number;
+  profitPerBox: number;
+  deliveryPerBox: number;
+  discountType: "none" | "percent" | "flat";
+  discountValue: number;
+}): ThreeTierPlanPrices {
+  const safeTrialDays = Math.max(1, Math.min(26, Math.round(params.trialDays || 6)));
+
+  const computeColumn = (days: number, schedule: "mon_to_fri" | "mon_to_sat") => {
+    const raw = (meal: MealType) =>
+      calculateScaledPricing({
+        scaledMenu: params.scaledMenu,
+        selectedMeals: [meal],
+        durationDays: days,
+        schedule,
+        productPerBox: params.productPerBox,
+        profitPerBox: params.profitPerBox,
+        deliveryPerBox: params.deliveryPerBox,
+        discountType:
+          params.discountType === "percent" ? "percent" : "none",
+        discountValue: params.discountValue,
+      }).finalTotal;
+
+    let b = Math.round(raw("breakfast"));
+    let l = Math.round(raw("lunch"));
+    let d = Math.round(raw("dinner"));
+
+    if (params.discountType === "flat" && params.discountValue > 0) {
+      const subSum = Math.max(1, b + l + d);
+      const disc = Math.min(subSum, Math.round(params.discountValue));
+      const bDisc = Math.round((disc * b) / subSum);
+      const lDisc = Math.round((disc * l) / subSum);
+      const dDisc = disc - bDisc - lDisc;
+      b = Math.max(0, b - bDisc);
+      l = Math.max(0, l - lDisc);
+      d = Math.max(0, d - dDisc);
+    }
+
+    return {
+      breakfast: b,
+      lunch: l,
+      dinner: d,
+      all3: b + l + d,
+    };
+  };
+
+  const colTrial = computeColumn(
+    safeTrialDays,
+    safeTrialDays <= 5 ? "mon_to_fri" : "mon_to_sat"
+  );
+  const col22 = computeColumn(22, "mon_to_fri");
+  const col26 = computeColumn(26, "mon_to_sat");
+
+  return {
+    trialDays: safeTrialDays,
+    breakfast: { trial: colTrial.breakfast, days22: col22.breakfast, days26: col26.breakfast },
+    lunch: { trial: colTrial.lunch, days22: col22.lunch, days26: col26.lunch },
+    dinner: { trial: colTrial.dinner, days22: col22.dinner, days26: col26.dinner },
+    all3Meals: { trial: colTrial.all3, days22: col22.all3, days26: col26.all3 },
   };
 }
 

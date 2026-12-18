@@ -1,4 +1,6 @@
+import fontkit from "@pdf-lib/fontkit";
 import { jsPDF } from "jspdf";
+import { PDFDocument, rgb, type PDFFont } from "pdf-lib";
 import {
   TFB_STICKER_PHONE,
   TFB_STICKER_TAGLINE,
@@ -7,196 +9,397 @@ import {
   formatStickerSlotLabel,
   isMealNonVeg,
 } from "@/components/shared/StickerCard";
-import { DAYS_OF_WEEK } from "./master-menu";
-import { formatIngredientQty, type ScaledMeal } from "./scaling";
-import type { MealSlot } from "./schedule";
+import type { ScaledMeal, ThreeTierPlanPrices } from "./scaling";
 
 export interface ClientQuotationPdfInput {
   customerName: string;
+  age: number;
+  heightCm: number;
+  weightKg: number;
   phone: string;
+  address: string;
+  location: string;
   goal: string;
-  dietPreference?: string;
-  planType: "trial" | "package";
-  durationDays: number;
-  schedule: "mon_to_fri" | "mon_to_sat";
-  meals: MealSlot[];
-  scaledMenu: ScaledMeal[];
-  subtotal: number;
-  discountAmount: number;
-  discountLabel?: string;
-  finalTotalPrice: number;
-  dailyTargets: {
-    protein: number;
-    carbs: number;
-    fat: number;
-    fiber: number;
-    calories: number;
-  };
-  weightProjection?: {
-    summaryText: string;
-    disclaimer: string;
-  };
+  dietPreference: string;
+  planMatrix: ThreeTierPlanPrices;
+}
+
+export interface QuotationPdfTemplateAssets {
+  templatePdfBytes: ArrayBuffer | Uint8Array;
+  sansRegularBytes: ArrayBuffer | Uint8Array;
+  sansBoldBytes: ArrayBuffer | Uint8Array;
+  serifBoldBytes: ArrayBuffer | Uint8Array;
+}
+
+const P2_SCALE = 0.919629;
+const P2_HEIGHT = 842;
+
+const COLOR_FOREST = rgb(0.109804, 0.227451, 0.172549);
+const COLOR_GOLD = rgb(0.788235, 0.635294, 0.294118);
+const COLOR_CREAM = rgb(0.941176, 0.921569, 0.882353);
+const COLOR_WHITE = rgb(1, 1, 1);
+const COLOR_INPUT_BG = rgb(0.941, 0.953, 1);
+const COLOR_INPUT_TEXT = rgb(0.35, 0.35, 0.38);
+
+function formatInrAmount(n: number): string {
+  return `₹${Math.max(0, Math.round(n)).toLocaleString("en-IN")}`;
+}
+
+function drawRightAligned(
+  page: ReturnType<PDFDocument["getPage"]>,
+  text: string,
+  rightX: number,
+  y: number,
+  font: PDFFont,
+  size: number,
+  color: ReturnType<typeof rgb>
+) {
+  const w = font.widthOfTextAtSize(text, size);
+  page.drawText(text, {
+    x: rightX - w,
+    y,
+    size,
+    font,
+    color,
+  });
+}
+
+function fitFontSize(
+  text: string,
+  font: PDFFont,
+  maxSize: number,
+  minSize: number,
+  maxWidth: number
+): number {
+  let size = maxSize;
+  while (size > minSize && font.widthOfTextAtSize(text, size) > maxWidth) {
+    size -= 0.5;
+  }
+  return size;
+}
+
+async function fetchPublicAsset(urlPath: string): Promise<ArrayBuffer> {
+  const res = await fetch(encodeURI(urlPath));
+  if (!res.ok) {
+    throw new Error(`Could not load template asset: ${urlPath} (${res.status})`);
+  }
+  return res.arrayBuffer();
 }
 
 /**
- * Generates and downloads `The Fuel Box - [Customer Name] Quotation.pdf`.
- * STRICT RULE: Shows ONLY Overall Price (+ Discount only if > 0) and the 6-Day Menu.
- * NEVER exposes internal Food Cost, Box Cost, Profit, or Delivery Cost.
+ * Loads `FuelBox_Quotation_updated (3).pdf` and modifies ONLY Page 2 & Page 8.
+ * Pages 1, 3, 4, 5, 6, 7, 9, 10, 11, and 12 remain 100% untouched.
  */
-export function downloadClientQuotationPdf(input: ClientQuotationPdfInput) {
-  const doc = new jsPDF({ unit: "pt", format: "a4" });
-  const pageW = doc.internal.pageSize.getWidth();
-  let y = 48;
+export async function generateClientQuotationPdfBytes(
+  input: ClientQuotationPdfInput,
+  providedAssets?: QuotationPdfTemplateAssets
+): Promise<Uint8Array> {
+  const assets: QuotationPdfTemplateAssets = providedAssets ?? {
+    templatePdfBytes: await fetchPublicAsset(
+      "/templates/FuelBox_Quotation_updated (3).pdf"
+    ),
+    sansRegularBytes: await fetchPublicAsset("/fonts/DejaVuSans.ttf"),
+    sansBoldBytes: await fetchPublicAsset("/fonts/DejaVuSans-Bold.ttf"),
+    serifBoldBytes: await fetchPublicAsset("/fonts/DejaVuSerif-Bold.ttf"),
+  };
 
-  // Header Banner
-  doc.setFillColor(27, 67, 50);
-  doc.rect(0, 0, pageW, 92, "F");
-  doc.setTextColor(255, 255, 255);
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(20);
-  doc.text("THE FUEL BOX", 40, 42);
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(10);
-  doc.text("Personalized High-Protein Meal Subscription · Quotation", 40, 62);
-  doc.text(`Generated: ${new Date().toLocaleDateString("en-IN")}`, pageW - 150, 42);
+  const pdfDoc = await PDFDocument.load(assets.templatePdfBytes);
+  pdfDoc.registerFontkit(fontkit);
 
-  y = 118;
-  doc.setTextColor(25, 35, 30);
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(12);
-  doc.text("Client & Plan Summary", 40, y);
+  const sansFont = await pdfDoc.embedFont(assets.sansRegularBytes);
+  const sansBoldFont = await pdfDoc.embedFont(assets.sansBoldBytes);
+  const serifBoldFont = await pdfDoc.embedFont(assets.serifBoldBytes);
 
-  y += 18;
-  doc.setFont("helvetica", "normal");
-  doc.setFontSize(10);
-  doc.text(`Client: ${input.customerName}  |  Phone: ${input.phone}`, 40, y);
-  y += 15;
-  doc.text(
-    `Goal: ${input.goal}${input.dietPreference ? `  |  Diet: ${input.dietPreference}` : ""}  |  Plan: ${input.planType === "trial" ? "Trial Plan" : "Package"} (${input.durationDays} Days · ${input.schedule === "mon_to_sat" ? "Mon–Sat" : "Mon–Fri"})`,
-    40,
-    y
-  );
-  y += 15;
-  doc.text(
-    `Selected Meals: ${input.meals.map((m) => `${m.meal} (${m.time})`).join(", ")}`,
-    40,
-    y
-  );
-  y += 15;
-  doc.text(
-    `Daily Macro Target: ${input.dailyTargets.protein}g Protein · ${input.dailyTargets.carbs}g Carbs · ${input.dailyTargets.fat}g Fat · ${input.dailyTargets.fiber}g Fiber · ${input.dailyTargets.calories} kcal`,
-    40,
-    y
-  );
-  if (input.weightProjection) {
-    y += 15;
-    doc.setFont("helvetica", "bold");
-    doc.setTextColor(27, 67, 50);
-    doc.text(
-      `Estimated 1-Month Projection: ${input.weightProjection.summaryText}`,
-      40,
-      y
-    );
-    y += 12;
-    doc.setFont("helvetica", "normal");
-    doc.setFontSize(8.5);
-    doc.setTextColor(95, 105, 100);
-    doc.text(`Note: ${input.weightProjection.disclaimer}`, 40, y);
-    doc.setFontSize(10);
-    doc.setTextColor(25, 35, 30);
+  const clientName = input.customerName.trim() || "Valued Client";
+  const ageStr = String(Math.round(input.age || 25));
+  const heightStr = String(Math.round(input.heightCm || 170));
+  const weightStr = String(Math.round(input.weightKg || 70));
+  const phoneStr = input.phone.trim();
+  const locationStr = input.location.trim() || "Coimbatore";
+  const addressStr = input.address.trim();
+
+  // ==================== PAGE 2: CLIENT DETAILS ====================
+  const page2 = pdfDoc.getPage(1);
+  const p2x = (px: number) => px * P2_SCALE;
+  const p2y = (py: number) => P2_HEIGHT + py * P2_SCALE;
+
+  const maskAndFillP2Box = (
+    boxLeft: number,
+    boxBottom: number,
+    boxWidth: number,
+    boxHeight: number,
+    textX: number,
+    textBaselinePy: number,
+    value: string
+  ) => {
+    page2.drawRectangle({
+      x: p2x(boxLeft + 0.5),
+      y: p2y(boxBottom + 0.5),
+      width: (boxWidth - 1) * P2_SCALE,
+      height: (boxHeight - 1) * P2_SCALE,
+      color: COLOR_INPUT_BG,
+    });
+    if (!value) return;
+    const maxW = (boxWidth - 10) * P2_SCALE;
+    const sz = fitFontSize(value, sansFont, 11.5 * P2_SCALE, 8 * P2_SCALE, maxW);
+    page2.drawText(value, {
+      x: p2x(textX),
+      y: p2y(textBaselinePy),
+      size: sz,
+      font: sansFont,
+      color: COLOR_INPUT_TEXT,
+    });
+  };
+
+  maskAndFillP2Box(58, -310, 532, 27, 60, -301, clientName);
+  maskAndFillP2Box(58, -367, 166, 27, 60, -358, ageStr);
+  maskAndFillP2Box(241, -367, 166, 27, 243, -358, heightStr);
+  maskAndFillP2Box(424, -367, 166, 27, 426, -358, weightStr);
+  maskAndFillP2Box(58, -429, 258, 27, 60, -420, phoneStr);
+  maskAndFillP2Box(332, -429, 258, 27, 334, -420, locationStr);
+  maskAndFillP2Box(58, -490, 532, 27, 60, -481, addressStr);
+
+  // Clear ALL 4 Goal checkboxes + both Plan Selected checkboxes first
+  const goalBoxes = [
+    { key: "weight_loss", x: 58, y: -658 },
+    { key: "weight_gain", x: 325, y: -658 },
+    { key: "muscle_gain", x: 58, y: -691 },
+    { key: "maintenance", x: 325, y: -691 },
+  ] as const;
+
+  for (const box of [...goalBoxes, { key: "t", x: 58, y: -755 }, { key: "p", x: 236, y: -755 }]) {
+    page2.drawRectangle({
+      x: p2x(box.x + 1.4),
+      y: p2y(box.y + 1.4),
+      width: 14.2 * P2_SCALE,
+      height: 14.2 * P2_SCALE,
+      color: COLOR_INPUT_BG,
+    });
   }
 
-  // Price Box (Client-facing ONLY)
-  y += 22;
-  doc.setFillColor(242, 248, 245);
-  doc.setDrawColor(180, 210, 195);
-  const priceBoxH = input.discountAmount > 0 ? 74 : 52;
-  doc.roundedRect(40, y, pageW - 80, priceBoxH, 6, 6, "FD");
+  const normGoal = input.goal.trim().toLowerCase();
+  const activeGoalKey =
+    normGoal === "weight loss"
+      ? "weight_loss"
+      : normGoal === "weight gain"
+        ? "weight_gain"
+        : normGoal === "muscle gain"
+          ? "muscle_gain"
+          : "maintenance";
 
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(11);
-  doc.setTextColor(27, 67, 50);
-  if (input.discountAmount > 0) {
-    doc.text(`Plan Price: Rs. ${input.subtotal.toLocaleString("en-IN")}`, 56, y + 22);
-    doc.setTextColor(180, 83, 9);
-    doc.text(
-      `Discount${input.discountLabel ? ` (${input.discountLabel})` : ""}: -Rs. ${input.discountAmount.toLocaleString("en-IN")}`,
-      56,
-      y + 40
+  const selectedGoalBox = goalBoxes.find((g) => g.key === activeGoalKey);
+  if (selectedGoalBox) {
+    const gx = selectedGoalBox.x;
+    const gy = selectedGoalBox.y;
+    page2.drawLine({
+      start: { x: p2x(gx + 4), y: p2y(gy + 8) },
+      end: { x: p2x(gx + 7), y: p2y(gy + 5) },
+      thickness: 2 * P2_SCALE,
+      color: COLOR_FOREST,
+    });
+    page2.drawLine({
+      start: { x: p2x(gx + 7), y: p2y(gy + 5) },
+      end: { x: p2x(gx + 13), y: p2y(gy + 12) },
+      thickness: 2 * P2_SCALE,
+      color: COLOR_FOREST,
+    });
+  }
+
+  // ==================== PAGE 8: YOUR QUOTATION ====================
+  const page8 = pdfDoc.getPage(7);
+
+  // 1. Prepared For: [Client Name]
+  page8.drawRectangle({
+    x: 54,
+    y: 642,
+    width: 260,
+    height: 34,
+    color: COLOR_FOREST,
+  });
+  const nameSize = fitFontSize(clientName, serifBoldFont, 20, 12, 250);
+  page8.drawText(clientName, {
+    x: 57,
+    y: 655,
+    size: nameSize,
+    font: serifBoldFont,
+    color: COLOR_CREAM,
+  });
+
+  // 2. Right-aligned Client Metadata Lines
+  page8.drawRectangle({
+    x: 315,
+    y: 626,
+    width: 228,
+    height: 66,
+    color: COLOR_FOREST,
+  });
+  const displayGoal =
+    input.goal === "Healthy Meal" ? "Maintenance Diet" : input.goal;
+  drawRightAligned(
+    page8,
+    `${displayGoal} · Age ${ageStr}`,
+    538,
+    678,
+    sansFont,
+    9,
+    COLOR_CREAM
+  );
+  drawRightAligned(
+    page8,
+    `${heightStr} cm · ${weightStr} kg`,
+    538,
+    657.3,
+    sansFont,
+    9,
+    COLOR_CREAM
+  );
+  drawRightAligned(
+    page8,
+    `${input.dietPreference} · ${locationStr}`,
+    538,
+    637.6,
+    sansFont,
+    9,
+    COLOR_CREAM
+  );
+
+  // 3. Pricing Table Trial Column Header (22 DAYS & 26 DAYS stay fixed)
+  const { trialDays, breakfast, lunch, dinner, all3Meals } = input.planMatrix;
+  page8.drawRectangle({
+    x: 215,
+    y: 535,
+    width: 98,
+    height: 34,
+    color: COLOR_FOREST,
+  });
+  drawRightAligned(
+    page8,
+    `${trialDays}-DAY TRIAL`,
+    300,
+    554,
+    sansBoldFont,
+    8.5,
+    COLOR_GOLD
+  );
+  drawRightAligned(
+    page8,
+    `${trialDays} ${trialDays === 1 ? "day" : "days"}`,
+    300,
+    541,
+    sansFont,
+    7,
+    COLOR_CREAM
+  );
+
+  // 4. Pricing Table Values
+  const priceRows: {
+    y: number;
+    maskY: number;
+    maskH: number;
+    maskW: number;
+    bgColor: ReturnType<typeof rgb>;
+    fontSize: number;
+    vals: { trial: number; days22: number; days26: number };
+  }[] = [
+    {
+      y: 492,
+      maskY: 475,
+      maskH: 42,
+      maskW: 335,
+      bgColor: COLOR_WHITE,
+      fontSize: 13,
+      vals: breakfast,
+    },
+    {
+      y: 422,
+      maskY: 405,
+      maskH: 42,
+      maskW: 335,
+      bgColor: COLOR_WHITE,
+      fontSize: 13,
+      vals: lunch,
+    },
+    {
+      y: 352,
+      maskY: 335,
+      maskH: 42,
+      maskW: 335,
+      bgColor: COLOR_WHITE,
+      fontSize: 13,
+      vals: dinner,
+    },
+    {
+      y: 282,
+      maskY: 267,
+      maskH: 38,
+      maskW: 332,
+      bgColor: COLOR_CREAM,
+      fontSize: 14,
+      vals: all3Meals,
+    },
+  ];
+
+  for (const r of priceRows) {
+    page8.drawRectangle({
+      x: 210,
+      y: r.maskY,
+      width: r.maskW,
+      height: r.maskH,
+      color: r.bgColor,
+    });
+    drawRightAligned(
+      page8,
+      formatInrAmount(r.vals.trial),
+      300,
+      r.y,
+      serifBoldFont,
+      r.fontSize,
+      COLOR_FOREST
     );
-    doc.setTextColor(27, 67, 50);
-    doc.setFontSize(14);
-    doc.text(
-      `Final Quotation Price: Rs. ${input.finalTotalPrice.toLocaleString("en-IN")}`,
-      56,
-      y + 62
+    drawRightAligned(
+      page8,
+      formatInrAmount(r.vals.days22),
+      420,
+      r.y,
+      serifBoldFont,
+      r.fontSize,
+      COLOR_FOREST
     );
-  } else {
-    doc.setFontSize(14);
-    doc.text(
-      `Total Quotation Price: Rs. ${input.finalTotalPrice.toLocaleString("en-IN")}`,
-      56,
-      y + 32
+    drawRightAligned(
+      page8,
+      formatInrAmount(r.vals.days26),
+      537,
+      r.y,
+      serifBoldFont,
+      r.fontSize,
+      COLOR_FOREST
     );
   }
 
-  y += priceBoxH + 24;
-  doc.setTextColor(25, 35, 30);
-  doc.setFont("helvetica", "bold");
-  doc.setFontSize(12);
-  doc.text("Your Personalized 6-Day Rotating Menu", 40, y);
-  y += 14;
+  return pdfDoc.save();
+}
 
-  const activeDays =
-    input.schedule === "mon_to_fri" ? DAYS_OF_WEEK.slice(0, 5) : DAYS_OF_WEEK;
+/**
+ * Generates and downloads `The Fuel Box - [Client Name] Quotation.pdf` from the 12-page master template.
+ */
+export async function downloadClientQuotationPdf(
+  input: ClientQuotationPdfInput
+) {
+  const bytes = await generateClientQuotationPdfBytes(input);
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const blob = new Blob([copy.buffer], { type: "application/pdf" });
+  const url = URL.createObjectURL(blob);
+  const safeName =
+    input.customerName.trim().replace(/[\\/:*?"<>|]/g, "") || "Customer";
 
-  for (const day of activeDays) {
-    const dayMeals = input.scaledMenu.filter((m) => m.day === day);
-    if (dayMeals.length === 0) continue;
-
-    if (y > 720) {
-      doc.addPage();
-      y = 48;
-    }
-
-    doc.setFillColor(235, 243, 239);
-    doc.rect(40, y, pageW - 80, 20, "F");
-    doc.setFont("helvetica", "bold");
-    doc.setFontSize(10);
-    doc.setTextColor(27, 67, 50);
-    doc.text(day.toUpperCase(), 48, y + 14);
-    y += 28;
-
-    for (const m of dayMeals) {
-      if (y > 750) {
-        doc.addPage();
-        y = 48;
-      }
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(9.5);
-      doc.setTextColor(20, 25, 22);
-      doc.text(
-        `${m.mealLabel}: ${m.title}   (${m.scaledMacros.calories} kcal | P: ${m.scaledMacros.protein}g · C: ${m.scaledMacros.carbs}g · F: ${m.scaledMacros.fat}g)`,
-        48,
-        y
-      );
-      y += 13;
-
-      doc.setFont("helvetica", "normal");
-      doc.setFontSize(8.5);
-      doc.setTextColor(80, 90, 85);
-      const ingText = m.ingredients
-        .map((i) => `${i.name} (${formatIngredientQty(i.scaledQty, i.unit)})`)
-        .join(", ");
-      const wrapped = doc.splitTextToSize(ingText, pageW - 104);
-      doc.text(wrapped, 56, y);
-      y += wrapped.length * 11 + 6;
-    }
-    y += 4;
-  }
-
-  const safeName = input.customerName.trim().replace(/[\\/:*?"<>|]/g, "") || "Customer";
-  doc.save(`The Fuel Box - ${safeName} Quotation.pdf`);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `The Fuel Box - ${safeName} Quotation.pdf`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
 
 export function downloadCustomerStickersPdf(params: {

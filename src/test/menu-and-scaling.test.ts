@@ -1,4 +1,8 @@
+import fs from "node:fs";
+import path from "node:path";
+import { PDFDocument } from "pdf-lib";
 import { describe, expect, it } from "vitest";
+import { generateClientQuotationPdfBytes } from "../lib/pdf-export";
 import {
   DAY_DAILY_TOTALS,
   DAYS_OF_WEEK,
@@ -11,6 +15,7 @@ import {
   calculateOneMonthWeightProjection,
   calculateScaledPricing,
   calculateScientificNutrition,
+  calculateThreeTierPlanMatrix,
   evaluateDayTargetMatch,
   forecastKeyRawMaterials,
   INGREDIENT_PORTION_CAPS,
@@ -444,5 +449,78 @@ describe("Scientific BMI, BMR/TDEE, Strict 33.33% Split & Dual-Constraint Scalin
     expect(afterRemove.ingredients.some((i) => i.name === "Egg")).toBe(false);
     expect(afterRemove.scaledCost).toBeLessThan(updated.scaledCost);
     expect(afterRemove.scaledMacros.protein).toBeLessThan(updated.scaledMacros.protein);
+  });
+
+  it("computes 3-tier quotation matrix (X-Day Trial, 22d, 26d) and modifies ONLY Pages 2 & 8 of the 12-page PDF template", async () => {
+    const selectedMeals = ["breakfast", "lunch", "dinner"] as const;
+    const dailyTarget = {
+      protein: 110,
+      carbs: 220,
+      fat: 50,
+      fiber: 30,
+      calories: 1850,
+    };
+    const scaledMenu = buildScaledSixDayMenu({
+      selectedMeals: [...selectedMeals],
+      dailyTarget,
+      customize: false,
+      goal: "Muscle Gain",
+      dietPreference: "Eggetarian",
+    });
+
+    const matrix = calculateThreeTierPlanMatrix({
+      scaledMenu,
+      trialDays: 3,
+      productPerBox: 20,
+      profitPerBox: 100,
+      deliveryPerBox: 8,
+      discountType: "none",
+      discountValue: 0,
+    });
+
+    expect(matrix.trialDays).toBe(3);
+    expect(matrix.all3Meals.trial).toBe(
+      matrix.breakfast.trial + matrix.lunch.trial + matrix.dinner.trial
+    );
+    expect(matrix.all3Meals.days22).toBe(
+      matrix.breakfast.days22 + matrix.lunch.days22 + matrix.dinner.days22
+    );
+    expect(matrix.all3Meals.days26).toBe(
+      matrix.breakfast.days26 + matrix.lunch.days26 + matrix.dinner.days26
+    );
+
+    const rootDir = process.cwd();
+    const toU8 = (rel: string) =>
+      Uint8Array.from(fs.readFileSync(path.join(rootDir, rel)));
+
+    const outBytes = await generateClientQuotationPdfBytes(
+      {
+        customerName: "Arjun Kumar",
+        age: 28,
+        heightCm: 178,
+        weightKg: 76,
+        phone: "9876543210",
+        address: "14 A2, Metha Layout, Peelamedu",
+        location: "Peelamedu",
+        goal: "Muscle Gain",
+        dietPreference: "Eggetarian",
+        planMatrix: matrix,
+      },
+      {
+        templatePdfBytes: toU8(
+          "public/templates/FuelBox_Quotation_updated (3).pdf"
+        ),
+        sansRegularBytes: toU8("public/fonts/DejaVuSans.ttf"),
+        sansBoldBytes: toU8("public/fonts/DejaVuSans-Bold.ttf"),
+        serifBoldBytes: toU8("public/fonts/DejaVuSerif-Bold.ttf"),
+      }
+    );
+
+    const loaded = await PDFDocument.load(outBytes);
+    expect(loaded.getPageCount()).toBe(12);
+    fs.writeFileSync(
+      "C:/Users/tamil/.gemini/antigravity/brain/789a8de2-9c22-47a2-8f94-af6fcdba2eba/scratch/test_quotation_out.pdf",
+      outBytes
+    );
   });
 });

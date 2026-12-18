@@ -21,7 +21,6 @@ import {
 } from "lucide-react";
 import {
   calculatePaymentSplit,
-  defaultProfitPerBox,
   rupee,
   type CustomAllocationOverride,
 } from "@/lib/finance";
@@ -45,6 +44,7 @@ import {
   calculateOneMonthWeightProjection,
   calculateScaledPricing,
   calculateScientificNutrition,
+  calculateThreeTierPlanMatrix,
   evaluateDayTargetMatch,
   forecastKeyRawMaterials,
   formatIngredientQty,
@@ -84,6 +84,7 @@ export function QuotationGenerator({
   // Lead & Body Metrics
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
+  const [location, setLocation] = useState("");
   const [address, setAddress] = useState("");
   const [heightCm, setHeightCm] = useState<number>(170);
   const [weightKg, setWeightKg] = useState<number>(72);
@@ -152,10 +153,12 @@ export function QuotationGenerator({
     Partial<Record<MealType, Partial<TargetMacrosInput>>>
   >({});
 
-  // Plan & Duration
+  // Plan & Trial Days (22 Days Mon-Fri and 26 Days Mon-Sat calculated automatically alongside Trial Days)
   const [planType, setPlanType] = useState<"trial" | "package">("package");
-  const [durationDays, setDurationDays] = useState<number>(26);
-  const [schedule, setSchedule] = useState<Schedule>("mon_to_sat");
+  const [trialDays, setTrialDays] = useState<number>(6);
+  const durationDays = planType === "trial" ? trialDays : 26;
+  const schedule: Schedule =
+    planType === "trial" && trialDays <= 5 ? "mon_to_fri" : "mon_to_sat";
 
   // Internal Pricing Controls (hidden from client view)
   const [productPerBox, setProductPerBox] = useState<number>(
@@ -167,9 +170,7 @@ export function QuotationGenerator({
   const [profitPerBoxOverride, setProfitPerBoxOverride] = useState<number | null>(
     null
   );
-  const profitPerBox =
-    profitPerBoxOverride ??
-    defaultProfitPerBox(selectedMeals.length, data.settings);
+  const profitPerBox = profitPerBoxOverride ?? 100;
 
   const [discountType, setDiscountType] = useState<"none" | "percent" | "flat">(
     "none"
@@ -203,11 +204,11 @@ export function QuotationGenerator({
     [selectedMeals, dailyTargets, customizeSplit, customMealTargets]
   );
 
-  const autoScaledMenu = useMemo(
+  const autoAllMealsMenu = useMemo(
     () =>
       buildScaledSixDayMenu(
         {
-          selectedMeals,
+          selectedMeals: ["breakfast", "lunch", "dinner"],
           dailyTarget: dailyTargets,
           customize: customizeSplit,
           goal,
@@ -216,20 +217,47 @@ export function QuotationGenerator({
         },
         data.masterMenu
       ),
-    [selectedMeals, dailyTargets, customizeSplit, goal, dietPreference, customMealTargets, data.masterMenu]
+    [dailyTargets, customizeSplit, goal, dietPreference, customMealTargets, data.masterMenu]
   );
 
   useEffect(() => {
     setEditedMealsByKey({});
     setEditingMenuKey(null);
-  }, [autoScaledMenu]);
+  }, [autoAllMealsMenu]);
 
-  const scaledMenu = useMemo(
+  const fullAll3Menu = useMemo(
     () =>
-      autoScaledMenu.map(
+      autoAllMealsMenu.map(
         (m) => editedMealsByKey[`${m.day}:${m.meal}`] ?? m
       ),
-    [autoScaledMenu, editedMealsByKey]
+    [autoAllMealsMenu, editedMealsByKey]
+  );
+
+  const scaledMenu = useMemo(
+    () => fullAll3Menu.filter((m) => selectedMeals.includes(m.meal)),
+    [fullAll3Menu, selectedMeals]
+  );
+
+  const planMatrix = useMemo(
+    () =>
+      calculateThreeTierPlanMatrix({
+        scaledMenu: fullAll3Menu,
+        trialDays,
+        productPerBox,
+        profitPerBox,
+        deliveryPerBox,
+        discountType,
+        discountValue,
+      }),
+    [
+      fullAll3Menu,
+      trialDays,
+      productPerBox,
+      profitPerBox,
+      deliveryPerBox,
+      discountType,
+      discountValue,
+    ]
   );
 
   const knownIngredientCatalog = useMemo(() => {
@@ -376,13 +404,6 @@ export function QuotationGenerator({
 
   function handlePlanTypeChange(nextType: "trial" | "package") {
     setPlanType(nextType);
-    if (nextType === "trial") {
-      setDurationDays(5);
-      setSchedule("mon_to_fri");
-    } else {
-      setDurationDays(26);
-      setSchedule("mon_to_sat");
-    }
   }
 
   function buildMealSlots(): MealSlot[] {
@@ -441,6 +462,7 @@ export function QuotationGenerator({
         customMealTargets: {
           ...customMealTargets,
           dietPreference,
+          location: location.trim(),
           ...(customAllocation ? { customAllocation } : {}),
         },
         planType,
@@ -460,29 +482,17 @@ export function QuotationGenerator({
 
       await qc.invalidateQueries({ queryKey: ["tfb-data"] });
 
-      const discountLabel =
-        discountType === "percent" && discountValue > 0
-          ? `${discountValue}%`
-          : discountType === "flat" && discountValue > 0
-            ? "Flat"
-            : undefined;
-
-      downloadClientQuotationPdf({
+      await downloadClientQuotationPdf({
         customerName: name.trim(),
+        age: effectiveAge,
+        heightCm,
+        weightKg,
         phone: phone.trim(),
+        address: address.trim(),
+        location: location.trim(),
         goal,
         dietPreference,
-        planType,
-        durationDays,
-        schedule,
-        meals: mealSlots,
-        scaledMenu,
-        subtotal: pricing.subtotal,
-        discountAmount: pricing.discountAmount,
-        discountLabel,
-        finalTotalPrice: pricing.finalTotal,
-        dailyTargets,
-        weightProjection,
+        planMatrix,
       });
 
       if (alsoStickers) {
@@ -543,14 +553,25 @@ export function QuotationGenerator({
                   className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm focus:ring-2 focus:ring-ring focus:outline-none"
                 />
               </div>
-              <div className="sm:col-span-2">
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground">
+                  Location / Area
+                </label>
+                <input
+                  value={location}
+                  onChange={(e) => setLocation(e.target.value)}
+                  placeholder="e.g. Nava India, Peelamedu"
+                  className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm focus:ring-2 focus:ring-ring focus:outline-none"
+                />
+              </div>
+              <div>
                 <label className="text-xs font-semibold text-muted-foreground">
                   Delivery Address
                 </label>
                 <input
                   value={address}
                   onChange={(e) => setAddress(e.target.value)}
-                  placeholder="Flat / Street / Area"
+                  placeholder="Flat / Street / Landmark"
                   className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm focus:ring-2 focus:ring-ring focus:outline-none"
                 />
               </div>
@@ -617,7 +638,8 @@ export function QuotationGenerator({
                 >
                   <option value="Weight Loss">Weight Loss</option>
                   <option value="Weight Gain">Weight Gain</option>
-                  <option value="Healthy Meal">Healthy Meal</option>
+                  <option value="Muscle Gain">Muscle Gain</option>
+                  <option value="Maintenance Diet">Maintenance Diet</option>
                 </select>
               </div>
               <div>
@@ -842,73 +864,89 @@ export function QuotationGenerator({
               </div>
 
               <div className="space-y-3">
-                <div>
-                  <label className="text-xs font-semibold text-muted-foreground">
-                    Plan Type
-                  </label>
-                  <div className="mt-1 grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => handlePlanTypeChange("trial")}
-                      className={`rounded-xl border py-2 text-sm font-semibold ${
-                        planType === "trial"
-                          ? "border-primary bg-primary text-primary-foreground"
-                          : "bg-card text-foreground"
-                      }`}
-                    >
-                      Trial Plan
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handlePlanTypeChange("package")}
-                      className={`rounded-xl border py-2 text-sm font-semibold ${
-                        planType === "package"
-                          ? "border-primary bg-primary text-primary-foreground"
-                          : "bg-card text-foreground"
-                      }`}
-                    >
-                      Package
-                    </button>
-                  </div>
-                </div>
-
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label className="text-xs font-semibold text-muted-foreground">
-                      Days
+                      Trial Days (Default 6)
                     </label>
                     <input
                       type="number"
                       min={1}
                       max={26}
-                      value={durationDays}
+                      value={trialDays}
                       onChange={(e) =>
-                        setDurationDays(
-                          Math.max(1, Math.min(26, Number(e.target.value) || 1))
+                        setTrialDays(
+                          Math.max(1, Math.min(26, Number(e.target.value) || 6))
                         )
                       }
-                      className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm font-semibold"
+                      className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm font-bold text-primary"
                     />
                   </div>
                   <div>
                     <label className="text-xs font-semibold text-muted-foreground">
-                      Schedule
+                      Primary Enquiry Plan
                     </label>
-                    <select
-                      value={schedule}
-                      onChange={(e) => {
-                        const s = e.target.value as Schedule;
-                        setSchedule(s);
-                        if (planType === "package") {
-                          setDurationDays(s === "mon_to_fri" ? 22 : 26);
-                        }
-                      }}
-                      className="mt-1 w-full rounded-xl border bg-card px-2.5 py-2 text-sm"
-                    >
-                      <option value="mon_to_fri">Mon–Fri (22d)</option>
-                      <option value="mon_to_sat">Mon–Sat (26d)</option>
-                    </select>
+                    <div className="mt-1 grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handlePlanTypeChange("trial")}
+                        className={`rounded-xl border py-2 text-xs font-semibold ${
+                          planType === "trial"
+                            ? "border-primary bg-primary text-primary-foreground"
+                            : "bg-card text-foreground"
+                        }`}
+                      >
+                        {trialDays}d Trial
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handlePlanTypeChange("package")}
+                        className={`rounded-xl border py-2 text-xs font-semibold ${
+                          planType === "package"
+                            ? "border-primary bg-primary text-primary-foreground"
+                            : "bg-card text-foreground"
+                        }`}
+                      >
+                        26d Plan
+                      </button>
+                    </div>
                   </div>
+                </div>
+
+                {/* Live 3-Tier Meal Pricing Summary Matrix */}
+                <div className="overflow-hidden rounded-xl border bg-card text-xs">
+                  <table className="w-full text-right">
+                    <thead>
+                      <tr className="border-b bg-forest text-[10px] uppercase text-forest-foreground">
+                        <th className="p-2 text-left">Meal</th>
+                        <th className="p-2">{planMatrix.trialDays}-Day Trial</th>
+                        <th className="p-2">22 Days (Mon–Fri)</th>
+                        <th className="p-2">26 Days (Mon–Sat)</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(
+                        [
+                          ["Breakfast", planMatrix.breakfast],
+                          ["Lunch", planMatrix.lunch],
+                          ["Dinner", planMatrix.dinner],
+                        ] as const
+                      ).map(([lbl, vals]) => (
+                        <tr key={lbl} className="border-b last:border-0">
+                          <td className="p-2 text-left font-medium">{lbl}</td>
+                          <td className="p-2 font-semibold">{rupee(vals.trial)}</td>
+                          <td className="p-2 font-semibold">{rupee(vals.days22)}</td>
+                          <td className="p-2 font-semibold">{rupee(vals.days26)}</td>
+                        </tr>
+                      ))}
+                      <tr className="bg-accent/60 font-bold text-primary">
+                        <td className="p-2 text-left">All 3 Meals</td>
+                        <td className="p-2">{rupee(planMatrix.all3Meals.trial)}</td>
+                        <td className="p-2">{rupee(planMatrix.all3Meals.days22)}</td>
+                        <td className="p-2">{rupee(planMatrix.all3Meals.days26)}</td>
+                      </tr>
+                    </tbody>
+                  </table>
                 </div>
 
                 <div className="rounded-xl bg-muted/60 p-3 text-xs">
@@ -1165,7 +1203,7 @@ export function QuotationGenerator({
                   onClick={() => handleFinalQuotationAndDownload(false)}
                   disabled={busy}
                 >
-                  <Download className="h-4 w-4" /> Create Final Quotation & Download
+                  <Download className="h-4 w-4" /> Download Quotation (Save &amp; PDF)
                 </Button>
                 <Button
                   size="md"
@@ -1244,7 +1282,111 @@ export function QuotationGenerator({
                   <div className="text-[11px] text-muted-foreground">
                     Overall Plan Price
                   </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    type="button"
+                    className="mt-2"
+                    disabled={busy}
+                    onClick={async () => {
+                      try {
+                        await downloadClientQuotationPdf({
+                          customerName: name.trim() || "Client",
+                          age: effectiveAge,
+                          heightCm,
+                          weightKg,
+                          phone: phone.trim(),
+                          address: address.trim(),
+                          location: location.trim(),
+                          goal,
+                          dietPreference,
+                          planMatrix,
+                        });
+                        toast.success("Quotation PDF downloaded!");
+                      } catch (err: any) {
+                        toast.error(err.message || "PDF generation failed");
+                      }
+                    }}
+                  >
+                    <Download className="h-3.5 w-3.5" /> Download Quotation
+                  </Button>
                 </div>
+              </div>
+
+              {/* Client-Facing Page 8 Pricing Comparison Preview */}
+              <div className="overflow-hidden rounded-2xl border bg-card">
+                <table className="w-full text-right text-xs">
+                  <thead>
+                    <tr className="bg-forest text-forest-foreground">
+                      <th className="p-3 text-left">MEAL</th>
+                      <th className="p-3">
+                        <div className="text-amber-300">
+                          {planMatrix.trialDays}-DAY TRIAL
+                        </div>
+                        <div className="text-[10px] font-normal opacity-80">
+                          {planMatrix.trialDays}{" "}
+                          {planMatrix.trialDays === 1 ? "day" : "days"}
+                        </div>
+                      </th>
+                      <th className="p-3">
+                        <div className="text-amber-300">22 DAYS</div>
+                        <div className="text-[10px] font-normal opacity-80">
+                          Mon to Fri
+                        </div>
+                      </th>
+                      <th className="p-3">
+                        <div className="text-amber-300">26 DAYS</div>
+                        <div className="text-[10px] font-normal opacity-80">
+                          Mon to Sat
+                        </div>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(
+                      [
+                        ["Breakfast", mealTimes.breakfast, planMatrix.breakfast],
+                        ["Lunch", mealTimes.lunch, planMatrix.lunch],
+                        ["Dinner", mealTimes.dinner, planMatrix.dinner],
+                      ] as const
+                    ).map(([lbl, tm, vals]) => (
+                      <tr key={lbl} className="border-b">
+                        <td className="p-3 text-left">
+                          <div className="font-bold">{lbl}</div>
+                          <div className="text-[10px] text-muted-foreground">
+                            Delivered {tm}
+                          </div>
+                        </td>
+                        <td className="p-3 text-sm font-bold text-primary">
+                          ₹{vals.trial.toLocaleString("en-IN")}
+                        </td>
+                        <td className="p-3 text-sm font-bold text-primary">
+                          ₹{vals.days22.toLocaleString("en-IN")}
+                        </td>
+                        <td className="p-3 text-sm font-bold text-primary">
+                          ₹{vals.days26.toLocaleString("en-IN")}
+                        </td>
+                      </tr>
+                    ))}
+                    <tr className="bg-accent/50 font-bold text-primary">
+                      <td className="p-3 text-left">
+                        <div>All 3 Meals</div>
+                        <div className="text-[10px] font-normal text-muted-foreground">
+                          Breakfast + Lunch + Dinner
+                        </div>
+                      </td>
+                      <td className="p-3 text-base">
+                        ₹{planMatrix.all3Meals.trial.toLocaleString("en-IN")}
+                      </td>
+                      <td className="p-3 text-base">
+                        ₹{planMatrix.all3Meals.days22.toLocaleString("en-IN")}
+                      </td>
+                      <td className="p-3 text-base">
+                        ₹{planMatrix.all3Meals.days26.toLocaleString("en-IN")}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
               </div>
 
               <div className="rounded-xl border border-primary/20 bg-card p-3.5 text-xs">
