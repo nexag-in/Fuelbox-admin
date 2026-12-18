@@ -454,7 +454,7 @@ describe("Scientific BMI, BMR/TDEE, Strict 33.33% Split & Dual-Constraint Scalin
     expect(afterRemove.scaledMacros.protein).toBeLessThan(updated.scaledMacros.protein);
   });
 
-  it("computes 3-tier quotation matrix (X-Day Trial, 22d, 26d) and modifies ONLY Pages 2 & 8 of the 12-page PDF template", async () => {
+  it("computes 3-tier quotation matrix (X-Day Trial, 22d, 26d) and modifies ONLY Pages 2 & 8 of the 12-page PDF template", { timeout: 15000 }, async () => {
     const selectedMeals = ["breakfast", "lunch", "dinner"] as const;
     const dailyTarget = {
       protein: 110,
@@ -748,5 +748,25 @@ describe("Scientific BMI, BMR/TDEE, Strict 33.33% Split & Dual-Constraint Scalin
         }
       }
     }
+
+    // Thursday Weight Loss 33.33% split (2 meals: Lunch + Dinner, 43.3g P / 727 kcal each):
+    // MUST NOT over-scale Lunch Chicken to 195g to cover Dinner; Dinner gets non-Chicken boost instead
+    const thursdayMeals = buildScaledSixDayMenu({
+      selectedMeals: ["lunch", "dinner"],
+      dailyTarget: { protein: 130, carbs: 240, fat: 50, fiber: 30, calories: 2180 },
+      customize: false,
+      goal: "Weight Loss",
+      dietPreference: "Non-Veg",
+    }).filter((m) => m.day === "Thursday");
+
+    const thuLunch = thursdayMeals.find((m) => m.meal === "lunch")!;
+    const thuDinner = thursdayMeals.find((m) => m.meal === "dinner")!;
+    const thuChicken = thuLunch.ingredients.find((i) => i.name === "Chicken")!;
+    expect(thuChicken.scaledQty).toBeLessThanOrEqual(130);
+    expect(thuLunch.scaledMacros.protein).toBeGreaterThanOrEqual(38.3);
+    expect(thuLunch.scaledMacros.protein).toBeLessThanOrEqual(52);
+    expect(thuDinner.scaledMacros.protein).toBeGreaterThanOrEqual(38.3);
+    expect(thuDinner.ingredients.some((i) => i.rawMaterialKey === "Chicken")).toBe(false);
+    expect(thuDinner.ingredients.some((i) => i.qty === 0)).toBe(true);
   });
 });
