@@ -653,33 +653,49 @@ function pickAlternatingBoostIngredient(params: {
     );
   };
 
+  const sortByScore = (list: BoostProteinSource[]) =>
+    [...list].sort((a, b) => scoreSource(a) - scoreSource(b));
+
   // Tier 1: Unused anywhere else today AND not in adjacent meals
   let candidates = available.filter(
     (s) => !usedElsewhereToday.has(s) && !inAdjacentMeals.has(s)
   );
-  // Allow smaller-overshoot Tier 2 candidate ONLY when Tier 1 would overshoot by >= 20g (e.g., small < 10g gap)
-  const bestTier1 =
-    candidates.length > 0 ? [...candidates].sort((a, b) => scoreSource(a) - scoreSource(b))[0] : null;
-  if (!bestTier1 || (deficitProtein < 12 && scoreSource(bestTier1) > 20)) {
-    // Tier 2: Never repeat a source injected or used in adjacent meals? First check not injected/prev primary
+  const bestTier1 = candidates.length > 0 ? sortByScore(candidates)[0] : null;
+  const smallGapOvershoot = (source: BoostProteinSource | null) =>
+    Boolean(source && deficitProtein < 15 && scoreSource(source) > 20);
+
+  if (!bestTier1 || smallGapOvershoot(bestTier1)) {
     const adjacentHardBlocked = new Set<BoostProteinSource>([
       ...prevInjected,
       ...nextInjected,
     ]);
+    // Tier 2: Not in adjacent meals at all
     const tier2 = available.filter((s) => !inAdjacentMeals.has(s));
-    const tier2Soft = available.filter((s) => !adjacentHardBlocked.has(s));
-    if (tier2.length > 0) {
+    const bestTier2 = tier2.length > 0 ? sortByScore(tier2)[0] : null;
+    // Tier 2 Soft (Option A for small < 15g deficits): Allow small-step sources like 1 Egg (+6.3g)
+    // as long as that source wasn't injected in an adjacent meal (and never use Chicken adjacent to Chicken).
+    const tier2Soft = available.filter(
+      (s) =>
+        !adjacentHardBlocked.has(s) &&
+        !(s === "Chicken" && inAdjacentMeals.has("Chicken"))
+    );
+
+    if (bestTier2 && !smallGapOvershoot(bestTier2)) {
       candidates = tier2;
-    } else if (tier2Soft.length > 0 && (!bestTier1 || deficitProtein < 12)) {
+    } else if (deficitProtein < 15 && tier2Soft.length > 0) {
       candidates = tier2Soft;
-    } else if (candidates.length === 0) {
+    } else if (tier2.length > 0) {
+      candidates = tier2;
+    } else if (tier2Soft.length > 0) {
+      candidates = tier2Soft;
+    } else {
       // Tier 3 fallback (e.g., Pure Veg has only Soya & Paneer): avoid prevMeal's injected source first
       const avoidPrev = available.filter((s) => !prevInjected.has(s));
       candidates = avoidPrev.length > 0 ? avoidPrev : available;
     }
   }
 
-  const chosen = [...candidates].sort((a, b) => scoreSource(a) - scoreSource(b))[0];
+  const chosen = sortByScore(candidates)[0];
   return createBoostProteinIngredient(chosen, deficitProtein, meal, passIndex);
 }
 

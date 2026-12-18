@@ -750,15 +750,17 @@ describe("Scientific BMI, BMR/TDEE, Strict 33.33% Split & Dual-Constraint Scalin
     }
 
     // Thursday Weight Loss 33.33% split (2 meals: Lunch + Dinner, 43.3g P / 727 kcal each):
-    // MUST NOT over-scale Lunch Chicken to 195g to cover Dinner; Dinner gets non-Chicken boost instead
-    const thursdayMeals = buildScaledSixDayMenu({
+    // MUST NOT over-scale Lunch Chicken to 195g to cover Dinner; Dinner gets non-Chicken boost instead.
+    // Tuesday Dinner (39.1g -> 43.3g) MUST pick 1 Egg (+6.3g) instead of 100g Chicken (+31g -> 67.9g).
+    const twoMealLoss = buildScaledSixDayMenu({
       selectedMeals: ["lunch", "dinner"],
       dailyTarget: { protein: 130, carbs: 240, fat: 50, fiber: 30, calories: 2180 },
       customize: false,
       goal: "Weight Loss",
       dietPreference: "Non-Veg",
-    }).filter((m) => m.day === "Thursday");
+    });
 
+    const thursdayMeals = twoMealLoss.filter((m) => m.day === "Thursday");
     const thuLunch = thursdayMeals.find((m) => m.meal === "lunch")!;
     const thuDinner = thursdayMeals.find((m) => m.meal === "dinner")!;
     const thuChicken = thuLunch.ingredients.find((i) => i.name === "Chicken")!;
@@ -768,5 +770,11 @@ describe("Scientific BMI, BMR/TDEE, Strict 33.33% Split & Dual-Constraint Scalin
     expect(thuDinner.scaledMacros.protein).toBeGreaterThanOrEqual(38.3);
     expect(thuDinner.ingredients.some((i) => i.rawMaterialKey === "Chicken")).toBe(false);
     expect(thuDinner.ingredients.some((i) => i.qty === 0)).toBe(true);
+
+    const tueDinner = twoMealLoss.find((m) => m.day === "Tuesday" && m.meal === "dinner")!;
+    expect(tueDinner.scaledMacros.protein).toBeGreaterThanOrEqual(40);
+    expect(tueDinner.scaledMacros.protein).toBeLessThanOrEqual(50);
+    expect(tueDinner.ingredients.some((i) => i.name === "Egg" && i.scaledQty === 1)).toBe(true);
+    expect(tueDinner.ingredients.some((i) => i.rawMaterialKey === "Chicken")).toBe(false);
   });
 });
