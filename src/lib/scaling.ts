@@ -62,7 +62,7 @@ export const INGREDIENT_PORTION_CAPS: Record<
   "Ragi Dosa": { min: 2, max: 4 },
   "Green Gram Dosa": { min: 2, max: 4 },
   Chapati: { min: 2, max: 3 },
-  Bread: { min: 2, max: 3 },
+  Bread: { min: 1, max: 3 },
   Banana: { min: 1, max: 2 },
   Dates: { min: 2, max: 6 },
   Pancake: { min: 2, max: 4 },
@@ -478,6 +478,203 @@ function clampAndRoundIngredient(
   return { qty: clamped, wasCapped: rounded > cap.max };
 }
 
+function rebalanceGroupBForCalories(
+  ingredients: ScaledIngredient[],
+  baseIngredients: MenuIngredient[],
+  targetCal: number,
+  goal?: Goal
+): ScaledIngredient[] {
+  const isWeightGain = goal === "Weight Gain" || goal === "Muscle Gain";
+  const isWeightLoss = goal === "Weight Loss";
+  const groupBCalBase = baseIngredients
+    .filter((i) => i.macroRole === "carb" && i.qty > 0)
+    .reduce((s, i) => s + i.qty * i.caloriesPerUnit, 0);
+
+  if (groupBCalBase <= 0) return ingredients;
+
+  const nonCarbCal = ingredients
+    .filter((i) => i.macroRole !== "carb")
+    .reduce(
+      (s, i) => s + (i.unit === "included" ? 1 : i.scaledQty) * i.caloriesPerUnit,
+      0
+    );
+
+  const targetGroupBCal = Math.max(groupBCalBase * 0.35, targetCal - nonCarbCal);
+  const minCarbRatio = isWeightLoss ? 0.4 : isWeightGain ? 0.8 : 0.45;
+  const maxCarbRatio = isWeightGain ? 3.5 : 2.5;
+  const groupBRatio = clamp(targetGroupBCal / groupBCalBase, minCarbRatio, maxCarbRatio);
+
+  return ingredients.map((ing) => {
+    if (ing.macroRole !== "carb" || ing.qty <= 0) return ing;
+    const { qty, wasCapped } = clampAndRoundIngredient(ing, ing.qty * groupBRatio);
+    return {
+      ...ing,
+      scaledQty: qty,
+      scaledCost: roundMoney(qty * ing.unitCost),
+      isScaled: qty !== ing.qty,
+      wasCapped,
+    };
+  });
+}
+
+type BoostProteinSource = "Chicken" | "Egg" | "Paneer" | "Soya";
+
+const BOOST_PROTEIN_META: Record<
+  BoostProteinSource,
+  {
+    unit: MenuIngredient["unit"];
+    unitCost: number;
+    costLabel: string;
+    step: number;
+  }
+> = {
+  Chicken: { unit: "g", unitCost: 0.6, costLabel: "₹60/100g", step: 5 },
+  Paneer: { unit: "g", unitCost: 0.6, costLabel: "₹60/100g", step: 5 },
+  Soya: { unit: "g", unitCost: 0.4, costLabel: "₹40/100g", step: 5 },
+  Egg: { unit: "pcs", unitCost: 9, costLabel: "₹9/pc", step: 1 },
+};
+
+function getAllowedBoostSources(diet: DietPreference): BoostProteinSource[] {
+  if (diet === "Pure Veg") return ["Soya", "Paneer"];
+  if (diet === "Eggetarian") return ["Egg", "Soya", "Paneer"];
+  return ["Egg", "Soya", "Paneer", "Chicken"];
+}
+
+function getBoostSourcesInMeal(meal: ScaledMeal | null | undefined): Set<BoostProteinSource> {
+  const out = new Set<BoostProteinSource>();
+  if (!meal) return out;
+  for (const ing of meal.ingredients) {
+    if (
+      ing.rawMaterialKey === "Chicken" ||
+      ing.rawMaterialKey === "Egg" ||
+      ing.rawMaterialKey === "Paneer" ||
+      ing.rawMaterialKey === "Soya"
+    ) {
+      out.add(ing.rawMaterialKey);
+    }
+  }
+  return out;
+}
+
+function createBoostProteinIngredient(
+  source: BoostProteinSource,
+  deficitProtein: number,
+  meal: ScaledMeal,
+  passIndex: number
+): ScaledIngredient {
+  const meta = BOOST_PROTEIN_META[source];
+  const perUnit = getStandardIngredientPerUnit(source, meta.unit);
+  const cap = INGREDIENT_PORTION_CAPS[source] ?? { min: meta.step, max: meta.step * 10 };
+  const rawQty = deficitProtein / Math.max(0.01, perUnit.proteinPerUnit);
+  const stepped = Math.ceil(rawQty / meta.step) * meta.step;
+  const qty = Math.max(cap.min, Math.min(cap.max, stepped));
+
+  return {
+    id: `${meal.day.toLowerCase().slice(0, 3)}-${meal.meal[0]}-boost-${source.toLowerCase()}-${passIndex}`,
+    name: source,
+    qty: 0, // Dynamically injected boost source
+    scaledQty: qty,
+    unit: meta.unit,
+    unitCost: meta.unitCost,
+    costLabel: meta.costLabel,
+    baseCost: 0,
+    scaledCost: roundMoney(qty * meta.unitCost),
+    macroRole: "protein",
+    ...perUnit,
+    rawMaterialKey: source,
+    isScaled: true,
+    wasCapped: qty >= cap.max,
+  };
+}
+
+function pickAlternatingBoostIngredient(params: {
+  mealIndex: number;
+  dayMeals: ScaledMeal[];
+  injectedSourcesByMeal: Set<BoostProteinSource>[];
+  deficitProtein: number;
+  diet: DietPreference;
+  passIndex: number;
+}): ScaledIngredient | null {
+  const { mealIndex, dayMeals, injectedSourcesByMeal, deficitProtein, diet, passIndex } = params;
+  const meal = dayMeals[mealIndex];
+  const prevMeal = mealIndex > 0 ? dayMeals[mealIndex - 1] : null;
+  const nextMeal = mealIndex < dayMeals.length - 1 ? dayMeals[mealIndex + 1] : null;
+  const prevInjected = mealIndex > 0 ? injectedSourcesByMeal[mealIndex - 1] : new Set<BoostProteinSource>();
+  const nextInjected =
+    mealIndex < dayMeals.length - 1
+      ? injectedSourcesByMeal[mealIndex + 1]
+      : new Set<BoostProteinSource>();
+
+  const inThisMeal = getBoostSourcesInMeal(meal);
+  const inAdjacentMeals = new Set<BoostProteinSource>([
+    ...getBoostSourcesInMeal(prevMeal),
+    ...getBoostSourcesInMeal(nextMeal),
+    ...prevInjected,
+    ...nextInjected,
+  ]);
+  const usedElsewhereToday = new Set<BoostProteinSource>();
+  dayMeals.forEach((m, idx) => {
+    if (idx === mealIndex) return;
+    getBoostSourcesInMeal(m).forEach((s) => usedElsewhereToday.add(s));
+    injectedSourcesByMeal[idx].forEach((s) => usedElsewhereToday.add(s));
+  });
+
+  const available = getAllowedBoostSources(diet).filter((s) => !inThisMeal.has(s));
+  if (available.length === 0) return null;
+
+  // Score how cleanly each candidate bridges deficitProtein within its strict cap
+  const scoreSource = (source: BoostProteinSource): number => {
+    const meta = BOOST_PROTEIN_META[source];
+    const perUnit = getStandardIngredientPerUnit(source, meta.unit);
+    const cap = INGREDIENT_PORTION_CAPS[source] ?? { min: meta.step, max: meta.step * 10 };
+    const maxProtein = cap.max * perUnit.proteinPerUnit;
+    const minProtein = cap.min * perUnit.proteinPerUnit;
+    if (deficitProtein > maxProtein) {
+      // Prioritize sources with larger ceiling so big deficits bridge completely
+      return 1000 + (deficitProtein - maxProtein);
+    }
+    if (deficitProtein < minProtein) {
+      // Penalize excessive minimum overshoot (e.g., avoid adding 100g Chicken for a 6g gap)
+      return (minProtein - deficitProtein) * 2.5;
+    }
+    return Math.abs(
+      Math.ceil(deficitProtein / (meta.step * perUnit.proteinPerUnit)) *
+        meta.step *
+        perUnit.proteinPerUnit -
+        deficitProtein
+    );
+  };
+
+  // Tier 1: Unused anywhere else today AND not in adjacent meals
+  let candidates = available.filter(
+    (s) => !usedElsewhereToday.has(s) && !inAdjacentMeals.has(s)
+  );
+  // Allow smaller-overshoot Tier 2 candidate ONLY when Tier 1 would overshoot by >= 20g (e.g., small < 10g gap)
+  const bestTier1 =
+    candidates.length > 0 ? [...candidates].sort((a, b) => scoreSource(a) - scoreSource(b))[0] : null;
+  if (!bestTier1 || (deficitProtein < 12 && scoreSource(bestTier1) > 20)) {
+    // Tier 2: Never repeat a source injected or used in adjacent meals? First check not injected/prev primary
+    const adjacentHardBlocked = new Set<BoostProteinSource>([
+      ...prevInjected,
+      ...nextInjected,
+    ]);
+    const tier2 = available.filter((s) => !inAdjacentMeals.has(s));
+    const tier2Soft = available.filter((s) => !adjacentHardBlocked.has(s));
+    if (tier2.length > 0) {
+      candidates = tier2;
+    } else if (tier2Soft.length > 0 && (!bestTier1 || deficitProtein < 12)) {
+      candidates = tier2Soft;
+    } else if (candidates.length === 0) {
+      // Tier 3 fallback (e.g., Pure Veg has only Soya & Paneer): avoid prevMeal's injected source first
+      const avoidPrev = available.filter((s) => !prevInjected.has(s));
+      candidates = avoidPrev.length > 0 ? avoidPrev : available;
+    }
+  }
+
+  const chosen = [...candidates].sort((a, b) => scoreSource(a) - scoreSource(b))[0];
+  return createBoostProteinIngredient(chosen, deficitProtein, meal, passIndex);
+}
+
 /**
  * Dual-Constraint Meal Auto-Scaling Engine with STRICT Portion Caps:
  *   Group A (Protein-Primary) scales toward per-meal Protein target.
@@ -503,7 +700,6 @@ export function scaleMealToTarget(
       : baseCal;
 
   const isWeightGain = goal === "Weight Gain" || goal === "Muscle Gain";
-  const isWeightLoss = goal === "Weight Loss";
 
   const minProteinRatio = isWeightGain && !customize ? 0.65 : 0.35;
   const proteinRatio = clamp(targetP / baseP, minProteinRatio, 3.0);
@@ -544,42 +740,15 @@ export function scaleMealToTarget(
   const sumMacrosFromIngredients = (ings: ScaledIngredient[]): Macros =>
     computeMealMacrosFromIngredients(masterMeal.macros, ings);
 
-  let ingredients = computeGroupAAndFixed(proteinRatio);
-  const macrosAfterA = sumMacrosFromIngredients(ingredients);
+  let ingredients: ScaledIngredient[] = computeGroupAAndFixed(proteinRatio);
 
   // Step 2: Group B (Calorie/Carb-Primary) scaling within strict caps
-  const groupBIngs = masterMeal.ingredients.filter((i) => i.macroRole === "carb");
-  const groupBCalBase = groupBIngs.reduce(
-    (s, i) => s + i.qty * i.caloriesPerUnit,
-    0
+  ingredients = rebalanceGroupBForCalories(
+    ingredients,
+    masterMeal.ingredients,
+    targetCal,
+    goal
   );
-
-  if (groupBCalBase > 0) {
-    const calGap = targetCal - macrosAfterA.calories;
-    const targetGroupBCal = Math.max(groupBCalBase * 0.35, groupBCalBase + calGap);
-    const minCarbRatio = isWeightLoss ? 0.4 : isWeightGain ? 0.8 : 0.45;
-    const maxCarbRatio = isWeightGain ? 3.5 : 2.5;
-    const groupBRatio = clamp(
-      targetGroupBCal / groupBCalBase,
-      minCarbRatio,
-      maxCarbRatio
-    );
-
-    ingredients = ingredients.map((ing) => {
-      if (ing.macroRole !== "carb") return ing;
-      const { qty, wasCapped } = clampAndRoundIngredient(
-        ing,
-        ing.qty * groupBRatio
-      );
-      return {
-        ...ing,
-        scaledQty: qty,
-        scaledCost: roundMoney(qty * ing.unitCost),
-        isScaled: qty !== ing.qty,
-        wasCapped,
-      };
-    });
-  }
 
   let finalMacros = sumMacrosFromIngredients(ingredients);
 
@@ -794,23 +963,19 @@ export function buildScaledSixDayMenu(
       }
     }
 
-    // Strict Day-Level Protein Floor Enforcement: NEVER allow daily protein < (target - 5g)
-    const expectedDayProtein = Math.ceil(
-      dayBases.reduce((s, { meal }) => s + perMealTargets[meal].protein, 0)
-    );
-    let actualDayProtein = dayMeals.reduce(
-      (s, m) => s + m.scaledMacros.protein,
-      0
-    );
+    const diet = input.dietPreference ?? "Non-Veg";
+    const injectedSourcesByMeal = dayMeals.map(() => new Set<BoostProteinSource>());
 
-    const stepIngredientUp = (
-      roleFilter: (ing: ScaledIngredient) => boolean
-    ): boolean => {
-      for (let mIdx = 0; mIdx < dayMeals.length; mIdx++) {
-        const meal = dayMeals[mIdx];
+    const stepMealProteinUp = (mIdx: number, floorTarget: number): boolean => {
+      const meal = dayMeals[mIdx];
+      let steppedAny = false;
+      let guard = 0;
+      while (meal.scaledMacros.protein < floorTarget && guard < 40) {
+        guard++;
+        let improved = false;
         for (let iIdx = 0; iIdx < meal.ingredients.length; iIdx++) {
           const ing = meal.ingredients[iIdx];
-          if (!roleFilter(ing) || ing.proteinPerUnit <= 0) continue;
+          if (ing.macroRole !== "protein" || ing.proteinPerUnit <= 0) continue;
           const cap = INGREDIENT_PORTION_CAPS[ing.name];
           const maxQty = cap?.max ?? ing.qty * 3;
           if (ing.scaledQty >= maxQty) continue;
@@ -829,31 +994,122 @@ export function buildScaledSixDayMenu(
               meal.ingredients.reduce((s, x) => s + x.scaledCost, 0)
             );
             meal.scaledMacros = sumIngredientsMacros(meal.ingredients);
-            actualDayProtein = dayMeals.reduce(
-              (s, m) => s + m.scaledMacros.protein,
-              0
-            );
-            return true;
+            improved = true;
+            steppedAny = true;
+            if (meal.scaledMacros.protein >= floorTarget) break;
           }
         }
+        if (!improved) break;
       }
-      return false;
+      return steppedAny;
     };
 
-    // Strict Day-Level Protein Floor Enforcement (33.33% daily split mode only):
-    // In Customize mode, each meal scales strictly to its own individual target without dumping another meal's deficit onto it.
-    if (!input.customize) {
-      let protGuard = 0;
-      while (actualDayProtein < expectedDayProtein - 5 && protGuard < 80) {
-        protGuard++;
-        // Tier 1: Prioritize Group A Protein-Primary items within caps
-        const steppedA = stepIngredientUp((ing) => ing.macroRole === "protein");
-        if (steppedA) continue;
-        // Tier 2: Only if all Group A items on that day are maxed out, use protein-bearing Group B staples (Dosa/Chapati/Bread/Oats) within caps
-        const steppedB = stepIngredientUp(
-          (ing) => ing.macroRole === "carb" && ing.name !== "Fresh Fruits"
-        );
-        if (!steppedB) break;
+    const injectAndRebalanceMeal = (mIdx: number, deficitToBridge: number, passIndex: number): boolean => {
+      const meal = dayMeals[mIdx];
+      const injected = pickAlternatingBoostIngredient({
+        mealIndex: mIdx,
+        dayMeals,
+        injectedSourcesByMeal,
+        deficitProtein: deficitToBridge,
+        diet,
+        passIndex,
+      });
+      if (!injected) return false;
+
+      if (injected.rawMaterialKey) {
+        injectedSourcesByMeal[mIdx].add(injected.rawMaterialKey as BoostProteinSource);
+      }
+
+      const targetCalForMeal = perMealTargets[meal.meal].calories;
+      const rebalancedIngs = rebalanceGroupBForCalories(
+        [...meal.ingredients, injected],
+        dayBases[mIdx].base.ingredients,
+        targetCalForMeal,
+        input.goal
+      );
+      const nextMacros = sumIngredientsMacros(rebalancedIngs);
+      const nextCost = roundMoney(rebalancedIngs.reduce((s, x) => s + x.scaledCost, 0));
+      const anyCapped = rebalancedIngs.some((i) => i.wasCapped);
+      dayMeals[mIdx] = {
+        ...meal,
+        ingredients: rebalancedIngs,
+        scaledCost: nextCost,
+        scaledMacros: nextMacros,
+        exceedsCap: anyCapped && nextMacros.calories < targetCalForMeal * 0.9,
+      };
+      return true;
+    };
+
+    if (input.customize) {
+      // Custom Per-Meal mode: recover protein deficits per individual meal using non-consecutive alternating sources,
+      // then rebalance Group B carbs to keep each meal's calories close to target.
+      for (let mIdx = 0; mIdx < dayMeals.length; mIdx++) {
+        const mealTarget = perMealTargets[dayMeals[mIdx].meal];
+        if (dayMeals[mIdx].scaledMacros.protein >= mealTarget.protein - 5) continue;
+
+        stepMealProteinUp(mIdx, mealTarget.protein);
+        for (let pass = 1; pass <= 2; pass++) {
+          const curP = dayMeals[mIdx].scaledMacros.protein;
+          if (curP >= mealTarget.protein - 5) break;
+          const added = injectAndRebalanceMeal(mIdx, mealTarget.protein - curP, pass);
+          if (!added) break;
+        }
+      }
+    } else {
+      // Strict Day-Level Protein Floor Enforcement (33.33% daily split mode):
+      // Prioritize meals with the largest protein shortfall first, stepping existing caps before injecting alternating sources.
+      const expectedDayProtein = Math.ceil(
+        dayBases.reduce((s, { meal }) => s + perMealTargets[meal].protein, 0)
+      );
+      const calcDayProtein = () =>
+        dayMeals.reduce((s, m) => s + m.scaledMacros.protein, 0);
+
+      let guard = 0;
+      while (calcDayProtein() < expectedDayProtein - 5 && guard < 12) {
+        guard++;
+        const dayGap = expectedDayProtein - calcDayProtein();
+        const rankedIndices = dayMeals
+          .map((m, idx) => ({
+            idx,
+            mealGap: perMealTargets[m.meal].protein - m.scaledMacros.protein,
+          }))
+          .sort((a, b) => b.mealGap - a.mealGap);
+
+        // First try scaling existing protein items on the most protein-deficient meals
+        let changed = false;
+        for (const { idx } of rankedIndices) {
+          const mealTargetP = perMealTargets[dayMeals[idx].meal].protein;
+          if (stepMealProteinUp(idx, Math.max(mealTargetP, dayMeals[idx].scaledMacros.protein + dayGap))) {
+            // Rebalance Group B calories on that meal after boosting protein
+            const tCal = perMealTargets[dayMeals[idx].meal].calories;
+            const reb = rebalanceGroupBForCalories(
+              dayMeals[idx].ingredients,
+              dayBases[idx].base.ingredients,
+              tCal,
+              input.goal
+            );
+            dayMeals[idx] = {
+              ...dayMeals[idx],
+              ingredients: reb,
+              scaledCost: roundMoney(reb.reduce((s, x) => s + x.scaledCost, 0)),
+              scaledMacros: sumIngredientsMacros(reb),
+            };
+            changed = true;
+            if (calcDayProtein() >= expectedDayProtein - 5) break;
+          }
+        }
+        if (calcDayProtein() >= expectedDayProtein - 5) break;
+
+        // If existing protein caps couldn't hit Target - 5g, inject an alternating unused protein source into the meal with largest deficit
+        let injectedAny = false;
+        for (const { idx, mealGap } of rankedIndices) {
+          const needed = Math.max(mealGap, expectedDayProtein - calcDayProtein());
+          if (injectAndRebalanceMeal(idx, needed, guard)) {
+            injectedAny = true;
+            break;
+          }
+        }
+        if (!changed && !injectedAny) break;
       }
     }
 

@@ -49,6 +49,7 @@ import {
   evaluateDayTargetMatch,
   forecastKeyRawMaterials,
   formatIngredientQty,
+  INGREDIENT_PORTION_CAPS,
   recalculateEditedMeal,
   removeEditedMealIngredient,
   resolvePerMealTargets,
@@ -1687,7 +1688,21 @@ export function QuotationGenerator({
                               {/* Inline Ingredient Rows with Steppers */}
                               <div className="space-y-1.5">
                                 {m.ingredients.map((ing, idx) => {
-                                  const step = ing.unit === "pcs" ? 1 : 5;
+                                  const cap = INGREDIENT_PORTION_CAPS[ing.name];
+                                  const step =
+                                    ing.name === "Oats"
+                                      ? 30
+                                      : ing.unit === "pcs"
+                                        ? 1
+                                        : 5;
+                                  const minQty = cap ? cap.min : 0;
+                                  const maxQty = cap ? cap.max : undefined;
+                                  const clampEditorQty = (val: number) => {
+                                    const clampedLow = Math.max(minQty, val);
+                                    return maxQty !== undefined
+                                      ? Math.min(maxQty, clampedLow)
+                                      : clampedLow;
+                                  };
                                   return (
                                     <div
                                       key={ing.id}
@@ -1709,6 +1724,12 @@ export function QuotationGenerator({
                                         }}
                                         className="min-w-[110px] flex-1 rounded border border-transparent bg-transparent px-1 py-0.5 text-xs font-medium text-foreground hover:border-border focus:border-primary focus:outline-none"
                                       />
+                                      {cap && (
+                                        <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                                          {cap.min}–{cap.max}
+                                          {ing.unit}
+                                        </span>
+                                      )}
 
                                       <div className="flex items-center gap-1.5">
                                         {ing.unit === "included" ? (
@@ -1720,8 +1741,7 @@ export function QuotationGenerator({
                                             <button
                                               type="button"
                                               onClick={() => {
-                                                const nextQty = Math.max(
-                                                  0,
+                                                const nextQty = clampEditorQty(
                                                   ing.scaledQty - step
                                                 );
                                                 const next = m.ingredients.map(
@@ -1738,18 +1758,18 @@ export function QuotationGenerator({
                                                 );
                                               }}
                                               className="px-1.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-                                              title={`Decrease by ${step}${ing.unit}`}
+                                              title={`Decrease by ${step}${ing.unit}${cap ? ` (min ${cap.min}${ing.unit})` : ""}`}
                                             >
                                               <Minus className="h-3 w-3" />
                                             </button>
                                             <input
                                               type="number"
-                                              min={0}
+                                              min={minQty}
+                                              max={maxQty}
                                               step={step}
                                               value={ing.scaledQty}
                                               onChange={(e) => {
-                                                const nextQty = Math.max(
-                                                  0,
+                                                const nextQty = clampEditorQty(
                                                   Number(e.target.value) || 0
                                                 );
                                                 const next = m.ingredients.map(
@@ -1770,8 +1790,9 @@ export function QuotationGenerator({
                                             <button
                                               type="button"
                                               onClick={() => {
-                                                const nextQty =
-                                                  ing.scaledQty + step;
+                                                const nextQty = clampEditorQty(
+                                                  ing.scaledQty + step
+                                                );
                                                 const next = m.ingredients.map(
                                                   (it, i) =>
                                                     i === idx
@@ -1786,7 +1807,7 @@ export function QuotationGenerator({
                                                 );
                                               }}
                                               className="px-1.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-                                              title={`Increase by ${step}${ing.unit}`}
+                                              title={`Increase by ${step}${ing.unit}${cap ? ` (max ${cap.max}${ing.unit})` : ""}`}
                                             >
                                               <Plus className="h-3 w-3" />
                                             </button>

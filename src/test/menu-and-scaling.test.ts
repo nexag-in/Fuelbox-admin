@@ -690,4 +690,63 @@ describe("Scientific BMI, BMR/TDEE, Strict 33.33% Split & Dual-Constraint Scalin
     expect(tueLunch.scaledMacros.protein).toBe(43.9);
     expect(tueLunch.scaledMacros.calories).toBe(709);
   });
+
+  it("enforces Bread min 1..3 slices and recovers protein deficits with non-consecutive alternating sources", () => {
+    expect(INGREDIENT_PORTION_CAPS.Bread).toEqual({ min: 1, max: 3 });
+
+    const lowBread = scaleMealToTarget(
+      getMasterMeal("Friday", "breakfast"),
+      { protein: 20, calories: 350 },
+      "Weight Loss"
+    ).ingredients.find((i) => i.name === "Bread")!;
+    expect(lowBread.scaledQty).toBe(1);
+
+    // Custom 45g protein per meal across Monday (Breakfast Channa Salad gets Paneer/Soya, NOT Chicken used in Lunch)
+    const customMonday = buildScaledSixDayMenu({
+      selectedMeals: ["breakfast", "lunch", "dinner"],
+      dailyTarget: { protein: 135, carbs: 240, fat: 55, fiber: 32, calories: 1950 },
+      customize: true,
+      customTargets: {
+        breakfast: { protein: 45, carbs: 90, calories: 650 },
+        lunch: { protein: 45, carbs: 90, calories: 650 },
+        dinner: { protein: 45, carbs: 90, calories: 650 },
+      },
+      goal: "Healthy Meal",
+      dietPreference: "Non-Veg",
+    }).filter((m) => m.day === "Monday");
+
+    const monBf = customMonday.find((m) => m.meal === "breakfast")!;
+    expect(monBf.scaledMacros.protein).toBeGreaterThanOrEqual(40);
+    expect(monBf.ingredients.some((i) => i.rawMaterialKey === "Chicken")).toBe(false);
+
+    // Full 6-day 135g protein target across Pure Veg, Eggetarian, Non-Veg meets >= 130g daily without back-to-back injected duplicates
+    for (const diet of ["Non-Veg", "Eggetarian", "Pure Veg"] as const) {
+      const fullMenu = buildScaledSixDayMenu({
+        selectedMeals: ["breakfast", "lunch", "dinner"],
+        dailyTarget: { protein: 135, carbs: 240, fat: 55, fiber: 32, calories: 2000 },
+        customize: false,
+        goal: "Healthy Meal",
+        dietPreference: diet,
+      });
+
+      for (const day of DAYS_OF_WEEK) {
+        const dm = fullMenu.filter((m) => m.day === day);
+        const dayP = dm.reduce((s, m) => s + m.scaledMacros.protein, 0);
+        expect(dayP).toBeGreaterThanOrEqual(130);
+
+        // No same added (qty === 0) protein source back-to-back on consecutive meals
+        for (let i = 1; i < dm.length; i++) {
+          const prevAdded = new Set(
+            dm[i - 1].ingredients.filter((x) => x.qty === 0).map((x) => x.rawMaterialKey)
+          );
+          const curAdded = dm[i].ingredients
+            .filter((x) => x.qty === 0)
+            .map((x) => x.rawMaterialKey);
+          for (const k of curAdded) {
+            expect(prevAdded.has(k)).toBe(false);
+          }
+        }
+      }
+    }
+  });
 });
