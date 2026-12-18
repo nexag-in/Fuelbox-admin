@@ -2401,6 +2401,7 @@ function ClientMenuModal({
                 downloadCustomerStickersPdf({
                   customerName: client.name,
                   phone: client.phone,
+                  goal: sub.goal,
                   scaledMenu: menuItems.filter(
                     (m) =>
                       visibleDays.includes(m.day) && activeMealTypes.has(m.meal)

@@ -29,6 +29,7 @@ import {
   EditableAllocationPreview,
   sumAllocation,
 } from "@/components/shared/EditableAllocationPreview";
+import { StickerCard } from "@/components/shared/StickerCard";
 import {
   DAYS_OF_WEEK,
   MEAL_LABEL_MAP,
@@ -488,6 +489,7 @@ export function QuotationGenerator({
         downloadCustomerStickersPdf({
           customerName: name.trim(),
           phone: phone.trim(),
+          goal,
           scaledMenu,
         });
       }
@@ -1928,6 +1930,7 @@ export function QuotationGenerator({
                     downloadCustomerStickersPdf({
                       customerName: name || "Customer",
                       phone: phone || "—",
+                      goal,
                       scaledMenu,
                     })
                   }
@@ -1935,43 +1938,15 @@ export function QuotationGenerator({
                   <Download className="h-3.5 w-3.5" /> Download Stickers PDF
                 </Button>
               </div>
-              <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 {scaledMenu.map((m) => (
-                  <div
+                  <StickerCard
                     key={`${m.day}-${m.meal}`}
-                    className="overflow-hidden rounded-2xl border-2 border-primary/30 bg-card shadow-sm"
-                  >
-                    <div className="flex items-center justify-between bg-forest px-3.5 py-2 text-xs font-bold text-forest-foreground">
-                      <span>THE FUEL BOX</span>
-                      <span>
-                        {m.day} · {m.mealLabel}
-                      </span>
-                    </div>
-                    <div className="p-3.5">
-                      <div className="text-xs font-bold">
-                        {name || "Customer Name"} · {phone || "Phone"}
-                      </div>
-                      <div className="mt-0.5 text-sm font-bold text-primary">
-                        {m.title}
-                      </div>
-                      <div className="mt-2 flex flex-wrap gap-2 rounded-lg bg-accent px-2.5 py-1.5 text-[11px] font-semibold">
-                        <span>{m.scaledMacros.calories} kcal</span>
-                        <span>· P: {m.scaledMacros.protein}g</span>
-                        <span>· C: {m.scaledMacros.carbs}g</span>
-                        <span>· F: {m.scaledMacros.fat}g</span>
-                      </div>
-                      <ul className="mt-2.5 space-y-1 text-xs text-muted-foreground">
-                        {m.ingredients.map((i) => (
-                          <li key={i.id} className="flex justify-between">
-                            <span>• {i.name}</span>
-                            <span className="font-semibold text-foreground">
-                              {formatIngredientQty(i.scaledQty, i.unit)}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  </div>
+                    customerName={name || "Customer"}
+                    phone={phone || "—"}
+                    goal={goal}
+                    meal={m}
+                  />
                 ))}
               </div>
             </div>

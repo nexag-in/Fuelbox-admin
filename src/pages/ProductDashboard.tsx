@@ -178,6 +178,7 @@ function ProductBoxesAndStickers({ data }: { data: TfbData }) {
       clientName: string;
       clientCode: string;
       phone: string;
+      goal: string;
       meals: string[];
       scaledMenu: any[];
     }[] = [];
@@ -211,6 +212,7 @@ function ProductBoxesAndStickers({ data }: { data: TfbData }) {
           clientName: c.name,
           clientCode: c.code,
           phone: c.phone,
+          goal: s.goal,
           meals,
           scaledMenu: s.scaled_menu,
         });
@@ -280,6 +282,7 @@ function ProductBoxesAndStickers({ data }: { data: TfbData }) {
                     downloadCustomerStickersPdf({
                       customerName: row.clientName,
                       phone: row.phone,
+                      goal: row.goal,
                       scaledMenu: row.scaledMenu,
                     })
                   }
