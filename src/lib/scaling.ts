@@ -599,11 +599,20 @@ function pickAlternatingBoostIngredient(params: {
   mealIndex: number;
   dayMeals: ScaledMeal[];
   injectedSourcesByMeal: Set<BoostProteinSource>[];
+  adjacentDayPrimary: Set<BoostProteinSource>;
   deficitProtein: number;
   diet: DietPreference;
   passIndex: number;
 }): ScaledIngredient | null {
-  const { mealIndex, dayMeals, injectedSourcesByMeal, deficitProtein, diet, passIndex } = params;
+  const {
+    mealIndex,
+    dayMeals,
+    injectedSourcesByMeal,
+    adjacentDayPrimary,
+    deficitProtein,
+    diet,
+    passIndex,
+  } = params;
   const meal = dayMeals[mealIndex];
   const prevMeal = mealIndex > 0 ? dayMeals[mealIndex - 1] : null;
   const nextMeal = mealIndex < dayMeals.length - 1 ? dayMeals[mealIndex + 1] : null;
@@ -627,7 +636,16 @@ function pickAlternatingBoostIngredient(params: {
     injectedSourcesByMeal[idx].forEach((s) => usedElsewhereToday.add(s));
   });
 
-  const available = getAllowedBoostSources(diet).filter((s) => !inThisMeal.has(s));
+  // Rule 1A: Breakfast NEVER receives Chicken, Paneer, or extra Soya injections.
+  // If Breakfast lacks Egg and diet allows Egg, only Egg (up to 2 pcs) may be added.
+  const allowedBase =
+    meal.meal === "breakfast"
+      ? diet === "Pure Veg" || inThisMeal.has("Egg")
+        ? []
+        : (["Egg"] as BoostProteinSource[])
+      : getAllowedBoostSources(diet);
+
+  const available = allowedBase.filter((s) => !inThisMeal.has(s));
   if (available.length === 0) return null;
 
   // Score how cleanly each candidate bridges deficitProtein within its strict cap
@@ -656,9 +674,16 @@ function pickAlternatingBoostIngredient(params: {
   const sortByScore = (list: BoostProteinSource[]) =>
     [...list].sort((a, b) => scoreSource(a) - scoreSource(b));
 
-  // Tier 1: Unused anywhere else today AND not in adjacent meals
+  // Strict No-Duplicate Across Previous Day AND Next Day (for Chicken, Paneer, Soya)
+  const isBlockedByAdjacentDay = (s: BoostProteinSource) =>
+    s !== "Egg" && adjacentDayPrimary.has(s);
+
+  // Tier 1: Unused anywhere else today, not in adjacent meals on same day, AND not on prev/next day
   let candidates = available.filter(
-    (s) => !usedElsewhereToday.has(s) && !inAdjacentMeals.has(s)
+    (s) =>
+      !usedElsewhereToday.has(s) &&
+      !inAdjacentMeals.has(s) &&
+      !isBlockedByAdjacentDay(s)
   );
   const bestTier1 = candidates.length > 0 ? sortByScore(candidates)[0] : null;
   const smallGapOvershoot = (source: BoostProteinSource | null) =>
@@ -669,34 +694,201 @@ function pickAlternatingBoostIngredient(params: {
       ...prevInjected,
       ...nextInjected,
     ]);
-    // Tier 2: Not in adjacent meals at all
+    // Tier 2A: Not in adjacent meals on same day AND not on previous/next day
+    const tier2Day = available.filter(
+      (s) => !inAdjacentMeals.has(s) && !isBlockedByAdjacentDay(s)
+    );
+    const bestTier2Day = tier2Day.length > 0 ? sortByScore(tier2Day)[0] : null;
+
+    // Tier 2B: Not in adjacent meals on same day (same-day safety)
     const tier2 = available.filter((s) => !inAdjacentMeals.has(s));
     const bestTier2 = tier2.length > 0 ? sortByScore(tier2)[0] : null;
-    // Tier 2 Soft (Option A for small < 15g deficits): Allow small-step sources like 1 Egg (+6.3g)
-    // as long as that source wasn't injected in an adjacent meal (and never use Chicken adjacent to Chicken).
+
+    // Tier 2 Soft (small < 15g deficits): Allow small-step Egg (+6.3g) if not injected on adjacent meal,
+    // keeping adjacent-day primary block active for Chicken/Paneer/Soya
     const tier2Soft = available.filter(
       (s) =>
         !adjacentHardBlocked.has(s) &&
-        !(s === "Chicken" && inAdjacentMeals.has("Chicken"))
+        !(s === "Chicken" && inAdjacentMeals.has("Chicken")) &&
+        !isBlockedByAdjacentDay(s)
     );
 
-    if (bestTier2 && !smallGapOvershoot(bestTier2)) {
-      candidates = tier2;
+    if (bestTier2Day && !smallGapOvershoot(bestTier2Day)) {
+      candidates = tier2Day;
     } else if (deficitProtein < 15 && tier2Soft.length > 0) {
       candidates = tier2Soft;
-    } else if (tier2.length > 0) {
+    } else if (tier2Day.length > 0) {
+      candidates = tier2Day;
+    } else if (bestTier2 && !smallGapOvershoot(bestTier2)) {
       candidates = tier2;
     } else if (tier2Soft.length > 0) {
       candidates = tier2Soft;
+    } else if (tier2.length > 0) {
+      candidates = tier2;
     } else {
-      // Tier 3 fallback (e.g., Pure Veg has only Soya & Paneer): avoid prevMeal's injected source first
-      const avoidPrev = available.filter((s) => !prevInjected.has(s));
-      candidates = avoidPrev.length > 0 ? avoidPrev : available;
+      // Tier 3 fallback (e.g., Pure Veg has only Soya & Paneer): avoid prevMeal injected & prevDay primary first
+      const avoidPrev = available.filter(
+        (s) => !prevInjected.has(s) && !isBlockedByAdjacentDay(s)
+      );
+      const avoidSame = available.filter((s) => !prevInjected.has(s));
+      candidates =
+        avoidPrev.length > 0 ? avoidPrev : avoidSame.length > 0 ? avoidSame : available;
     }
   }
 
   const chosen = sortByScore(candidates)[0];
   return createBoostProteinIngredient(chosen, deficitProtein, meal, passIndex);
+}
+
+type CalorieBoosterKind = "Nuts" | "Banana" | "Dates" | "Honey";
+
+function applyCompactCalorieBoosters(
+  dayMeals: ScaledMeal[],
+  effectiveTargets: Record<MealType, TargetMacrosInput>,
+  expectedDayCal: number,
+  goal?: Goal
+) {
+  if (goal === "Weight Loss") return;
+
+  const calcDayCal = () =>
+    dayMeals.reduce((s, m) => s + m.scaledMacros.calories, 0);
+  if (calcDayCal() >= expectedDayCal * 0.92) return;
+
+  const buildBooster = (
+    kind: CalorieBoosterKind,
+    meal: ScaledMeal,
+    calGap: number
+  ): ScaledIngredient => {
+    if (kind === "Nuts") {
+      const perUnit = getStandardIngredientPerUnit("Nuts", "g");
+      const rawG = calGap / Math.max(0.01, perUnit.caloriesPerUnit);
+      const qty = Math.max(15, Math.min(30, Math.round(rawG / 5) * 5));
+      return {
+        id: `${meal.day.toLowerCase().slice(0, 3)}-${meal.meal[0]}-cal-nuts`,
+        name: "Nuts",
+        qty: 0,
+        scaledQty: qty,
+        unit: "g",
+        unitCost: 1.0,
+        costLabel: "₹100/100g",
+        baseCost: 0,
+        scaledCost: roundMoney(qty * 1.0),
+        macroRole: "fixed",
+        ...perUnit,
+        isScaled: true,
+        wasCapped: false,
+      };
+    }
+    if (kind === "Banana") {
+      const perUnit = getStandardIngredientPerUnit("Banana", "pcs");
+      return {
+        id: `${meal.day.toLowerCase().slice(0, 3)}-${meal.meal[0]}-cal-banana`,
+        name: "Banana",
+        qty: 0,
+        scaledQty: 1,
+        unit: "pcs",
+        unitCost: 15,
+        costLabel: "₹15/pc",
+        baseCost: 0,
+        scaledCost: 15,
+        macroRole: "fixed",
+        ...perUnit,
+        isScaled: true,
+        wasCapped: false,
+      };
+    }
+    if (kind === "Dates") {
+      const perUnit = getStandardIngredientPerUnit("Dates", "pcs");
+      const qty = Math.max(2, Math.min(4, Math.round(calGap / Math.max(1, perUnit.caloriesPerUnit))));
+      return {
+        id: `${meal.day.toLowerCase().slice(0, 3)}-${meal.meal[0]}-cal-dates`,
+        name: "Dates",
+        qty: 0,
+        scaledQty: qty,
+        unit: "pcs",
+        unitCost: 5,
+        costLabel: "₹5/pc",
+        baseCost: 0,
+        scaledCost: roundMoney(qty * 5),
+        macroRole: "fixed",
+        ...perUnit,
+        isScaled: true,
+        wasCapped: false,
+      };
+    }
+    const perUnit = getStandardIngredientPerUnit("Honey", "included");
+    return {
+      id: `${meal.day.toLowerCase().slice(0, 3)}-${meal.meal[0]}-cal-honey`,
+      name: "Honey",
+      qty: 0,
+      scaledQty: 1,
+      unit: "included",
+      unitCost: 10,
+      costLabel: "Included",
+      baseCost: 0,
+      scaledCost: 10,
+      macroRole: "fixed",
+      ...perUnit,
+      isScaled: true,
+      wasCapped: false,
+    };
+  };
+
+  // Prioritize meals with largest calorie shortfall below their target
+  const mealOrder = dayMeals
+    .map((m, idx) => ({
+      idx,
+      gap: effectiveTargets[m.meal].calories - m.scaledMacros.calories,
+    }))
+    .filter((x) => x.gap > 40)
+    .sort((a, b) => b.gap - a.gap);
+
+  for (const { idx } of mealOrder) {
+    if (calcDayCal() >= expectedDayCal * 0.92) break;
+    const meal = dayMeals[idx];
+    const mealCalGap = Math.min(
+      effectiveTargets[meal.meal].calories - meal.scaledMacros.calories,
+      expectedDayCal - calcDayCal()
+    );
+    if (mealCalGap < 40) continue;
+
+    const existingNames = new Set(meal.ingredients.map((i) => i.name.toLowerCase()));
+    const options: CalorieBoosterKind[] =
+      meal.meal === "breakfast"
+        ? ["Nuts", "Banana", "Dates", "Honey"]
+        : ["Nuts", "Dates", "Banana"];
+
+    for (const kind of options) {
+      if (calcDayCal() >= expectedDayCal * 0.92) break;
+      const curGap = Math.min(
+        effectiveTargets[dayMeals[idx].meal].calories - dayMeals[idx].scaledMacros.calories,
+        expectedDayCal - calcDayCal()
+      );
+      if (curGap < 40) break;
+
+      const hasAlready =
+        existingNames.has(kind.toLowerCase()) ||
+        (kind === "Nuts" && existingNames.has("nuts & others"));
+      if (hasAlready) continue;
+
+      const ing = buildBooster(kind, dayMeals[idx], curGap);
+      // Avoid adding Honey/Dates unless deficit genuinely benefits
+      if (dayMeals[idx].scaledMacros.calories + ing.caloriesPerUnit * ing.scaledQty > effectiveTargets[dayMeals[idx].meal].calories * 1.12) {
+        continue;
+      }
+
+      const nextIngs = [...dayMeals[idx].ingredients, ing];
+      const nextMacros = sumIngredientsMacros(nextIngs);
+      const nextCost = roundMoney(nextIngs.reduce((s, x) => s + x.scaledCost, 0));
+      dayMeals[idx] = {
+        ...dayMeals[idx],
+        ingredients: nextIngs,
+        scaledCost: nextCost,
+        scaledMacros: nextMacros,
+      };
+      existingNames.add(kind.toLowerCase());
+    }
+  }
 }
 
 /**
@@ -938,8 +1130,33 @@ export function buildScaledSixDayMenu(
   );
   const perMealTargets = resolvePerMealTargets(input);
   const result: ScaledMeal[] = [];
+  const diet = input.dietPreference ?? "Non-Veg";
 
-  for (const day of DAYS_OF_WEEK) {
+  // Precompute baseline Lunch/Dinner primary proteins (Chicken/Paneer/Soya) per day for prev/next-day check
+  const basePrimaryByDay: Set<BoostProteinSource>[] = DAYS_OF_WEEK.map((day) => {
+    const s = new Set<BoostProteinSource>();
+    for (const m of adaptedMenu) {
+      if (m.day !== day || m.meal === "breakfast") continue;
+      if (!input.selectedMeals.includes(m.meal)) continue;
+      for (const ing of m.ingredients) {
+        if (
+          ing.rawMaterialKey === "Chicken" ||
+          ing.rawMaterialKey === "Paneer" ||
+          ing.rawMaterialKey === "Soya"
+        ) {
+          s.add(ing.rawMaterialKey);
+        }
+      }
+    }
+    return s;
+  });
+
+  const injectedBoostByDay: Set<BoostProteinSource>[] = DAYS_OF_WEEK.map(
+    () => new Set<BoostProteinSource>()
+  );
+
+  for (let dayIdx = 0; dayIdx < DAYS_OF_WEEK.length; dayIdx++) {
+    const day = DAYS_OF_WEEK[dayIdx];
     const dayBases = input.selectedMeals
       .map((meal) => ({
         meal,
@@ -947,11 +1164,20 @@ export function buildScaledSixDayMenu(
       }))
       .filter((x): x is { meal: MealType; base: MasterMeal } => Boolean(x.base));
 
+    const adjacentDayPrimary = new Set<BoostProteinSource>();
+    if (dayIdx > 0) {
+      injectedBoostByDay[dayIdx - 1].forEach((s) => adjacentDayPrimary.add(s));
+      basePrimaryByDay[dayIdx - 1].forEach((s) => adjacentDayPrimary.add(s));
+    }
+    if (dayIdx < DAYS_OF_WEEK.length - 1) {
+      basePrimaryByDay[dayIdx + 1].forEach((s) => adjacentDayPrimary.add(s));
+    }
+
+    // Step 1: Initial scale of each active meal
     const dayMeals = dayBases.map(({ meal, base }) =>
       scaleMealToTarget(base, perMealTargets[meal], input.goal, input.customize)
     );
 
-    const diet = input.dietPreference ?? "Non-Veg";
     const injectedSourcesByMeal = dayMeals.map(() => new Set<BoostProteinSource>());
 
     const stepMealProteinUp = (mIdx: number, floorTarget: number): boolean => {
@@ -992,12 +1218,18 @@ export function buildScaledSixDayMenu(
       return steppedAny;
     };
 
-    const injectAndRebalanceMeal = (mIdx: number, deficitToBridge: number, passIndex: number): boolean => {
+    const injectAndRebalanceMeal = (
+      mIdx: number,
+      deficitToBridge: number,
+      passIndex: number,
+      mealCalTarget: number
+    ): boolean => {
       const meal = dayMeals[mIdx];
       const injected = pickAlternatingBoostIngredient({
         mealIndex: mIdx,
         dayMeals,
         injectedSourcesByMeal,
+        adjacentDayPrimary,
         deficitProtein: deficitToBridge,
         diet,
         passIndex,
@@ -1005,14 +1237,17 @@ export function buildScaledSixDayMenu(
       if (!injected) return false;
 
       if (injected.rawMaterialKey) {
-        injectedSourcesByMeal[mIdx].add(injected.rawMaterialKey as BoostProteinSource);
+        const key = injected.rawMaterialKey as BoostProteinSource;
+        injectedSourcesByMeal[mIdx].add(key);
+        if (meal.meal !== "breakfast" && key !== "Egg") {
+          injectedBoostByDay[dayIdx].add(key);
+        }
       }
 
-      const targetCalForMeal = perMealTargets[meal.meal].calories;
       const rebalancedIngs = rebalanceGroupBForCalories(
         [...meal.ingredients, injected],
         dayBases[mIdx].base.ingredients,
-        targetCalForMeal,
+        mealCalTarget,
         input.goal
       );
       const nextMacros = sumIngredientsMacros(rebalancedIngs);
@@ -1023,29 +1258,220 @@ export function buildScaledSixDayMenu(
         ingredients: rebalancedIngs,
         scaledCost: nextCost,
         scaledMacros: nextMacros,
-        exceedsCap: anyCapped && nextMacros.calories < targetCalForMeal * 0.9,
+        exceedsCap: anyCapped && nextMacros.calories < mealCalTarget * 0.9,
       };
       return true;
     };
 
-    // Independent Per-Meal Protein Target Enforcement (applies equally to 33.33% Split AND Custom modes):
-    // Distribute the max -5g daily tolerance evenly across active meals so per-meal shortfalls never compound below (dayTarget - 5g).
-    const perMealTolerance = 5 / Math.max(1, dayMeals.length);
-    for (let mIdx = 0; mIdx < dayMeals.length; mIdx++) {
-      const mealTarget = perMealTargets[dayMeals[mIdx].meal];
-      const floorThreshold = mealTarget.protein - perMealTolerance;
-      if (dayMeals[mIdx].scaledMacros.protein >= floorThreshold) continue;
+    // Rule 1A: Protect Breakfast (never inject Chicken/Paneer/Soya; allow Egg up to 2 pcs ONLY if no Egg & diet permits)
+    const bfIdx = dayMeals.findIndex((m) => m.meal === "breakfast");
+    if (bfIdx !== -1) {
+      const bfTarget = perMealTargets.breakfast;
+      const bfHasEgg = dayMeals[bfIdx].ingredients.some(
+        (i) => i.rawMaterialKey === "Egg"
+      );
+      if (
+        dayMeals[bfIdx].scaledMacros.protein < bfTarget.protein - 2 &&
+        !bfHasEgg &&
+        diet !== "Pure Veg"
+      ) {
+        injectAndRebalanceMeal(
+          bfIdx,
+          bfTarget.protein - dayMeals[bfIdx].scaledMacros.protein,
+          1,
+          bfTarget.calories
+        );
+      }
+    }
 
-      stepMealProteinUp(mIdx, mealTarget.protein);
-      for (let pass = 1; pass <= 2; pass++) {
-        const curP = dayMeals[mIdx].scaledMacros.protein;
-        if (curP >= floorThreshold) break;
-        const added = injectAndRebalanceMeal(mIdx, mealTarget.protein - curP, pass);
-        if (!added) break;
-        if (dayMeals[mIdx].scaledMacros.protein < floorThreshold) {
-          stepMealProteinUp(mIdx, mealTarget.protein);
+    // Rule 1B: Carry Breakfast's remaining Protein & Calorie deficits evenly into active Lunch & Dinner
+    const nonBfIndices = dayMeals
+      .map((m, idx) => (m.meal === "lunch" || m.meal === "dinner" ? idx : -1))
+      .filter((idx) => idx >= 0);
+
+    const effectiveTargets: Record<MealType, TargetMacrosInput> = {
+      breakfast: { ...perMealTargets.breakfast },
+      lunch: { ...perMealTargets.lunch },
+      dinner: { ...perMealTargets.dinner },
+    };
+
+    if (bfIdx !== -1 && nonBfIndices.length > 0) {
+      const bfDeficitP = Math.max(
+        0,
+        roundOne(perMealTargets.breakfast.protein - dayMeals[bfIdx].scaledMacros.protein)
+      );
+      const bfDeficitCal = Math.max(
+        0,
+        Math.round(perMealTargets.breakfast.calories - dayMeals[bfIdx].scaledMacros.calories)
+      );
+
+      if (bfDeficitP > 0 || bfDeficitCal > 0) {
+        const shareP = roundOne(bfDeficitP / nonBfIndices.length);
+        const shareCal = Math.round(bfDeficitCal / nonBfIndices.length);
+        for (const idx of nonBfIndices) {
+          const mType = dayMeals[idx].meal;
+          effectiveTargets[mType] = {
+            ...effectiveTargets[mType],
+            protein: roundOne(effectiveTargets[mType].protein + shareP),
+            calories: Math.round(effectiveTargets[mType].calories + shareCal),
+          };
+          dayMeals[idx] = scaleMealToTarget(
+            dayBases[idx].base,
+            effectiveTargets[mType],
+            input.goal,
+            input.customize
+          );
         }
       }
+    }
+
+    // Rule 1B/1C: Ensure Lunch & Dinner hit their carried targets AND Day hits Protein Target (-5g floor)
+    const expectedDayProtein = Math.ceil(
+      dayBases.reduce((s, { meal }) => s + perMealTargets[meal].protein, 0)
+    );
+    const expectedDayCal = dayBases.reduce(
+      (s, { meal }) => s + perMealTargets[meal].calories,
+      0
+    );
+    const calcDayProtein = () =>
+      dayMeals.reduce((s, m) => s + m.scaledMacros.protein, 0);
+
+    const targetIndices =
+      nonBfIndices.length > 0
+        ? nonBfIndices
+        : dayMeals.map((_, idx) => idx);
+
+    // Pass A: Ensure each Lunch/Dinner slot meets at least its own base meal protein target
+    for (const mIdx of targetIndices) {
+      const mType = dayMeals[mIdx].meal;
+      const baseTgt = perMealTargets[mType];
+      const tgt = effectiveTargets[mType];
+      const mealFloor = baseTgt.protein - 5 / Math.max(1, targetIndices.length);
+      if (dayMeals[mIdx].scaledMacros.protein >= mealFloor) continue;
+
+      stepMealProteinUp(mIdx, tgt.protein);
+      for (let pass = 1; pass <= 2; pass++) {
+        const curP = dayMeals[mIdx].scaledMacros.protein;
+        if (curP >= mealFloor) break;
+        const needed = Math.max(tgt.protein - curP, baseTgt.protein - curP);
+        const added = injectAndRebalanceMeal(mIdx, needed, pass, tgt.calories);
+        if (!added) break;
+        if (dayMeals[mIdx].scaledMacros.protein < mealFloor) {
+          stepMealProteinUp(mIdx, tgt.protein);
+        }
+      }
+    }
+
+    // Pass B: End-of-day protein floor check (covers Breakfast carryover deficit within Lunch/Dinner)
+    let dayGuard = 0;
+    while (calcDayProtein() < expectedDayProtein - 5 && dayGuard < 30) {
+      dayGuard++;
+      const dayGap = expectedDayProtein - calcDayProtein();
+      const sortedSlots = [...targetIndices].sort(
+        (a, b) =>
+          effectiveTargets[dayMeals[b].meal].protein -
+          dayMeals[b].scaledMacros.protein -
+          (effectiveTargets[dayMeals[a].meal].protein - dayMeals[a].scaledMacros.protein)
+      );
+
+      let progressed = false;
+      for (const mIdx of sortedSlots) {
+        const mType = dayMeals[mIdx].meal;
+        if (stepMealProteinUp(mIdx, dayMeals[mIdx].scaledMacros.protein + dayGap)) {
+          const reb = rebalanceGroupBForCalories(
+            dayMeals[mIdx].ingredients,
+            dayBases[mIdx].base.ingredients,
+            effectiveTargets[mType].calories,
+            input.goal
+          );
+          dayMeals[mIdx] = {
+            ...dayMeals[mIdx],
+            ingredients: reb,
+            scaledCost: roundMoney(reb.reduce((s, x) => s + x.scaledCost, 0)),
+            scaledMacros: sumIngredientsMacros(reb),
+          };
+          progressed = true;
+          if (calcDayProtein() >= expectedDayProtein - 5) break;
+        }
+      }
+      if (calcDayProtein() >= expectedDayProtein - 5) break;
+
+      if (!progressed) {
+        // For small end-of-day deficits where existing protein items are capped,
+        // try stepping a protein-bearing staple (e.g. Green Gram Dosa/Chapati/Bread) within strict caps before injecting a duplicate.
+        let carbStepped = false;
+        if (dayGap <= 10) {
+          for (const mIdx of sortedSlots) {
+            const meal = dayMeals[mIdx];
+            for (let iIdx = 0; iIdx < meal.ingredients.length; iIdx++) {
+              const ing = meal.ingredients[iIdx];
+              if (
+                ing.macroRole !== "carb" ||
+                ing.name === "Fresh Fruits" ||
+                ing.proteinPerUnit <= 0
+              ) {
+                continue;
+              }
+              const cap = INGREDIENT_PORTION_CAPS[ing.name];
+              const maxQty = cap?.max ?? ing.qty * 2;
+              if (ing.scaledQty >= maxQty) continue;
+              const step = ing.unit === "pcs" ? 1 : 5;
+              const nextQty = Math.min(maxQty, ing.scaledQty + step);
+              if (nextQty > ing.scaledQty) {
+                meal.ingredients[iIdx] = {
+                  ...ing,
+                  scaledQty: nextQty,
+                  scaledCost: roundMoney(nextQty * ing.unitCost),
+                  isScaled: nextQty !== ing.qty,
+                  wasCapped: nextQty >= maxQty,
+                };
+                meal.scaledCost = roundMoney(
+                  meal.ingredients.reduce((s, x) => s + x.scaledCost, 0)
+                );
+                meal.scaledMacros = sumIngredientsMacros(meal.ingredients);
+                carbStepped = true;
+                break;
+              }
+            }
+            if (calcDayProtein() >= expectedDayProtein - 5) break;
+          }
+        }
+        if (calcDayProtein() >= expectedDayProtein - 5) break;
+        if (carbStepped) continue;
+
+        let injected = false;
+        for (const mIdx of sortedSlots) {
+          const mType = dayMeals[mIdx].meal;
+          if (
+            injectAndRebalanceMeal(
+              mIdx,
+              dayGap,
+              dayGuard + 10,
+              effectiveTargets[mType].calories
+            )
+          ) {
+            injected = true;
+            break;
+          }
+        }
+        if (!injected) break;
+      }
+    }
+
+    // Rule 1D: Low-Volume Calorie Boosters (Nuts 15-30g, Dates 2-4 pcs, Banana 1 pc, Honey 1 tbsp)
+    // when calories still lag significantly without bloating rice/chapati portions
+    applyCompactCalorieBoosters(dayMeals, effectiveTargets, expectedDayCal, input.goal);
+
+    // Refresh final exceedsCap indicator against each meal's target
+    for (let mIdx = 0; mIdx < dayMeals.length; mIdx++) {
+      const mType = dayMeals[mIdx].meal;
+      const anyCapped = dayMeals[mIdx].ingredients.some((i) => i.wasCapped);
+      dayMeals[mIdx] = {
+        ...dayMeals[mIdx],
+        exceedsCap:
+          anyCapped &&
+          dayMeals[mIdx].scaledMacros.calories < effectiveTargets[mType].calories * 0.9,
+      };
     }
 
     result.push(...dayMeals);

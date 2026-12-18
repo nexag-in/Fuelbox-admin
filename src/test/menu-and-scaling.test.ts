@@ -386,10 +386,10 @@ describe("Scientific BMI, BMR/TDEE, Strict 33.33% Split & Dual-Constraint Scalin
     const selectedMeals = ["breakfast", "lunch", "dinner"] as const;
     const highTarget = {
       protein: 130,
-      carbs: 380,
-      fat: 75,
-      fiber: 38,
-      calories: 2700,
+      carbs: 580,
+      fat: 110,
+      fiber: 55,
+      calories: 4000,
     };
     const perMealTargets = resolvePerMealTargets({
       selectedMeals: [...selectedMeals],
@@ -703,7 +703,8 @@ describe("Scientific BMI, BMR/TDEE, Strict 33.33% Split & Dual-Constraint Scalin
     ).ingredients.find((i) => i.name === "Bread")!;
     expect(lowBread.scaledQty).toBe(1);
 
-    // Custom 45g protein per meal across Monday (Breakfast Channa Salad gets Paneer/Soya, NOT Chicken used in Lunch)
+    // Protect Breakfast: NEVER inject Chicken, Paneer, or extra Soya into Breakfast;
+    // instead, carry Breakfast's deficit over into Lunch & Dinner so the whole day hits Target - 5g!
     const customMonday = buildScaledSixDayMenu({
       selectedMeals: ["breakfast", "lunch", "dinner"],
       dailyTarget: { protein: 135, carbs: 240, fat: 55, fiber: 32, calories: 1950 },
@@ -718,10 +719,19 @@ describe("Scientific BMI, BMR/TDEE, Strict 33.33% Split & Dual-Constraint Scalin
     }).filter((m) => m.day === "Monday");
 
     const monBf = customMonday.find((m) => m.meal === "breakfast")!;
-    expect(monBf.scaledMacros.protein).toBeGreaterThanOrEqual(40);
-    expect(monBf.ingredients.some((i) => i.rawMaterialKey === "Chicken")).toBe(false);
+    expect(
+      monBf.ingredients.some(
+        (i) =>
+          i.qty === 0 &&
+          (i.rawMaterialKey === "Chicken" ||
+            i.rawMaterialKey === "Paneer" ||
+            i.rawMaterialKey === "Soya")
+      )
+    ).toBe(false);
+    const monDayP = customMonday.reduce((s, m) => s + m.scaledMacros.protein, 0);
+    expect(monDayP).toBeGreaterThanOrEqual(130);
 
-    // Full 6-day 135g protein target across Pure Veg, Eggetarian, Non-Veg meets >= 130g daily without back-to-back injected duplicates
+    // Full 6-day 135g protein target across Pure Veg, Eggetarian, Non-Veg meets >= 130g daily without Breakfast heavy injections or back-to-back duplicates
     for (const diet of ["Non-Veg", "Eggetarian", "Pure Veg"] as const) {
       const fullMenu = buildScaledSixDayMenu({
         selectedMeals: ["breakfast", "lunch", "dinner"],
@@ -736,13 +746,28 @@ describe("Scientific BMI, BMR/TDEE, Strict 33.33% Split & Dual-Constraint Scalin
         const dayP = dm.reduce((s, m) => s + m.scaledMacros.protein, 0);
         expect(dayP).toBeGreaterThanOrEqual(130);
 
+        const bf = dm.find((m) => m.meal === "breakfast");
+        if (bf) {
+          expect(
+            bf.ingredients.some(
+              (i) =>
+                i.qty === 0 &&
+                (i.rawMaterialKey === "Chicken" ||
+                  i.rawMaterialKey === "Paneer" ||
+                  i.rawMaterialKey === "Soya")
+            )
+          ).toBe(false);
+        }
+
         // No same added (qty === 0) protein source back-to-back on consecutive meals
         for (let i = 1; i < dm.length; i++) {
           const prevAdded = new Set(
-            dm[i - 1].ingredients.filter((x) => x.qty === 0).map((x) => x.rawMaterialKey)
+            dm[i - 1].ingredients
+              .filter((x) => x.qty === 0 && x.rawMaterialKey)
+              .map((x) => x.rawMaterialKey)
           );
           const curAdded = dm[i].ingredients
-            .filter((x) => x.qty === 0)
+            .filter((x) => x.qty === 0 && x.rawMaterialKey)
             .map((x) => x.rawMaterialKey);
           for (const k of curAdded) {
             expect(prevAdded.has(k)).toBe(false);

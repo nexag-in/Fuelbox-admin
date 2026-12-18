@@ -28,6 +28,10 @@ export function EditableAllocationPreview({
   autoSplit,
   foodOpenPct,
   foodReservePct,
+  productRate,
+  deliveryRate,
+  profitRate,
+  onRatesChange,
   value,
   onChange,
   compact = false,
@@ -38,6 +42,14 @@ export function EditableAllocationPreview({
   autoSplit: PaymentSplitResult;
   foodOpenPct: number;
   foodReservePct: number;
+  productRate?: number;
+  deliveryRate?: number;
+  profitRate?: number;
+  onRatesChange?: (next: {
+    productRate: number;
+    deliveryRate: number;
+    profitRate: number;
+  }) => void;
   value: CustomAllocationOverride | null;
   onChange: (next: CustomAllocationOverride | null) => void;
   compact?: boolean;
@@ -47,6 +59,29 @@ export function EditableAllocationPreview({
   const allocatedTotal = sumAllocation(effective);
   const diff = round2(targetAmount - allocatedTotal);
   const isMatched = Math.abs(diff) <= 1;
+
+  const currentProdRate =
+    productRate ?? (boxes > 0 ? round2(effective.productAmount / boxes) : 0);
+  const currentDelRate =
+    deliveryRate ?? (boxes > 0 ? round2(effective.deliveryAmount / boxes) : 0);
+  const currentProfitRate =
+    profitRate ?? (boxes > 0 ? round2(effective.profitAmount / boxes) : 0);
+
+  function handleRateEdit(
+    rateKey: "productRate" | "deliveryRate" | "profitRate",
+    rawVal: string
+  ) {
+    if (!onRatesChange) return;
+    const nextRate = Math.max(0, Number(rawVal) || 0);
+    onRatesChange({
+      productRate: rateKey === "productRate" ? nextRate : currentProdRate,
+      deliveryRate: rateKey === "deliveryRate" ? nextRate : currentDelRate,
+      profitRate: rateKey === "profitRate" ? nextRate : currentProfitRate,
+    });
+    if (value !== null) {
+      onChange(null);
+    }
+  }
 
   function updateField(field: keyof CustomAllocationOverride, rawVal: string) {
     const num = Math.max(0, Number(rawVal) || 0);
@@ -91,13 +126,27 @@ export function EditableAllocationPreview({
     key: keyof CustomAllocationOverride;
     label: string;
     valueCls?: string;
+    rateKey?: "productRate" | "deliveryRate" | "profitRate";
+    rateVal?: number;
   }[] = [
-    { key: "productAmount", label: "Product" },
-    { key: "deliveryAmount", label: "Delivery" },
+    {
+      key: "productAmount",
+      label: "Product / Pkg",
+      rateKey: "productRate",
+      rateVal: currentProdRate,
+    },
+    {
+      key: "deliveryAmount",
+      label: "Delivery",
+      rateKey: "deliveryRate",
+      rateVal: currentDelRate,
+    },
     {
       key: "profitAmount",
       label: "Profit",
       valueCls: "text-emerald-700",
+      rateKey: "profitRate",
+      rateVal: currentProfitRate,
     },
     {
       key: "foodOpenAmount",
@@ -168,6 +217,24 @@ export function EditableAllocationPreview({
                 f.valueCls ?? ""
               }`}
             />
+            {f.rateKey && (
+              <div className="mt-1.5 flex items-center justify-between gap-1 border-t border-border/50 pt-1 text-[10px] text-muted-foreground">
+                <span className="shrink-0">{boxes} × ₹</span>
+                {onRatesChange ? (
+                  <input
+                    type="number"
+                    min={0}
+                    step="1"
+                    aria-label={`${f.label} per box rate`}
+                    value={f.rateVal}
+                    onChange={(e) => handleRateEdit(f.rateKey!, e.target.value)}
+                    className="w-14 rounded border bg-background px-1.5 py-0.5 text-right text-[11px] font-bold text-foreground focus:outline-none focus:ring-1 focus:ring-primary/40"
+                  />
+                ) : (
+                  <strong className="text-foreground">{f.rateVal}</strong>
+                )}
+              </div>
+            )}
           </div>
         ))}
       </div>

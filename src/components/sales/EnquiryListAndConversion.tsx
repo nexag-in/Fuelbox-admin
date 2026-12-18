@@ -13,15 +13,18 @@ import {
   EditableAllocationPreview,
   sumAllocation,
 } from "@/components/shared/EditableAllocationPreview";
-import { MEAL_LABEL_MAP, type MealType } from "@/lib/master-menu";
+import { DAYS_OF_WEEK, MEAL_LABEL_MAP, type MealType } from "@/lib/master-menu";
 import {
   ACTIVITY_OPTIONS,
+  adaptMenuForDiet,
   buildScaledSixDayMenu,
   calculateScaledPricing,
   forecastKeyRawMaterials,
+  scaleMealToTarget,
   type ActivityLevel,
   type DietPreference,
   type Goal,
+  type ScaledMeal,
 } from "@/lib/scaling";
 import {
   addDays,
@@ -385,15 +388,90 @@ function ConvertEnquiryModal({
   const [startDate, setStartDate] = useState(todayISO());
   const [address, setAddress] = useState(enquiry.address || "");
 
-  const suggestedTotal = useMemo(() => {
-    const ratio =
-      (confirmedMeals.length * durationDays) /
-      Math.max(1, enquiry.meals.length * enquiry.duration_days);
-    return Math.round(enquiry.final_total_price * ratio);
-  }, [confirmedMeals.length, durationDays, enquiry]);
+  const [productRate, setProductRate] = useState<number>(
+    enquiry.product_cost_per_box || data.settings.productPerBox
+  );
+  const [deliveryRate, setDeliveryRate] = useState<number>(
+    enquiry.delivery_cost_per_box || data.settings.deliveryPerBox
+  );
+  const [profitRate, setProfitRate] = useState<number>(
+    enquiry.profit_per_box ||
+      defaultProfitPerBox(enquiry.meals.length, data.settings)
+  );
 
-  const [totalAmount, setTotalAmount] = useState<number>(suggestedTotal);
-  const [paidAmount, setPaidAmount] = useState<number>(suggestedTotal);
+  // Merge stored scaled_menu with adapted masterMenu fallback in case user toggles on an unquoted meal slot
+  const effectiveMenuForCalc = useMemo<ScaledMeal[]>(() => {
+    const adapted = adaptMenuForDiet(
+      data.masterMenu,
+      (enquiry.custom_meal_targets?.dietPreference as DietPreference) || "Non-Veg"
+    );
+    const allMeals: MealType[] = ["breakfast", "lunch", "dinner"];
+    return DAYS_OF_WEEK.flatMap((day) =>
+      allMeals.map((mealKey) => {
+        const saved = (enquiry.scaled_menu || []).find(
+          (m) => m.day === day && m.meal === mealKey
+        );
+        if (saved) return saved;
+        const fallbackBase = adapted.find(
+          (m) => m.day === day && m.meal === mealKey
+        );
+        if (!fallbackBase) return null;
+        return scaleMealToTarget(
+          fallbackBase,
+          {
+            protein: Math.round((enquiry.target_protein / 3) * 10) / 10,
+            calories: Math.round(enquiry.target_calories / 3),
+          },
+          enquiry.goal as Goal,
+          enquiry.split_mode === "custom"
+        );
+      })
+    ).filter((x): x is ScaledMeal => Boolean(x));
+  }, [data.masterMenu, enquiry]);
+
+  function computePricingTotal(
+    mealsList: MealSlot[],
+    daysVal: number,
+    schedVal: Schedule,
+    prodVal: number,
+    delVal: number,
+    profVal: number
+  ) {
+    return calculateScaledPricing({
+      scaledMenu: effectiveMenuForCalc,
+      selectedMeals: mealsList.map(
+        (m) => m.meal.toLowerCase() as MealType
+      ),
+      durationDays: Math.max(1, daysVal),
+      schedule: schedVal,
+      productPerBox: prodVal,
+      profitPerBox: profVal,
+      deliveryPerBox: delVal,
+      discountType: enquiry.discount_type || "none",
+      discountValue: enquiry.discount_value || 0,
+    });
+  }
+
+  const livePricing = useMemo(
+    () =>
+      computePricingTotal(
+        confirmedMeals,
+        durationDays,
+        schedule,
+        productRate,
+        deliveryRate,
+        profitRate
+      ),
+    [confirmedMeals, durationDays, schedule, productRate, deliveryRate, profitRate, effectiveMenuForCalc]
+  );
+
+  const [totalAmount, setTotalAmount] = useState<number>(
+    enquiry.final_total_price > 0 ? enquiry.final_total_price : livePricing.finalTotal
+  );
+  const [paidAmount, setPaidAmount] = useState<number>(
+    enquiry.final_total_price > 0 ? enquiry.final_total_price : livePricing.finalTotal
+  );
+  const [paidManuallyEdited, setPaidManuallyEdited] = useState(false);
   const [method, setMethod] = useState<string>("UPI");
   const [dueDate, setDueDate] = useState<string>(addDays(todayISO(), 5));
   const [customAllocation, setCustomAllocation] =
@@ -401,23 +479,45 @@ function ConvertEnquiryModal({
       enquiry.custom_meal_targets?.customAllocation ?? null
     );
 
+  function syncPriceFromParams(
+    nextMeals: MealSlot[],
+    nextDuration: number,
+    nextSched: Schedule,
+    nextProd: number,
+    nextDel: number,
+    nextProf: number
+  ) {
+    const nextPricing = computePricingTotal(
+      nextMeals,
+      nextDuration,
+      nextSched,
+      nextProd,
+      nextDel,
+      nextProf
+    );
+    setTotalAmount(nextPricing.finalTotal);
+    if (!paidManuallyEdited) {
+      setPaidAmount(nextPricing.finalTotal);
+    }
+    setCustomAllocation(null);
+  }
+
   const endDate = computeEndDate(startDate, durationDays, schedule);
   const balanceAmount = Math.max(0, totalAmount - paidAmount);
   const boxes = durationDays * Math.max(1, confirmedMeals.length);
-  const profitRate = defaultProfitPerBox(confirmedMeals.length, data.settings);
 
   const splitPreview = calculatePaymentSplit({
     amountPaid: paidAmount,
     totalBoxes: boxes,
-    productRate: enquiry.product_cost_per_box || data.settings.productPerBox,
-    deliveryRate: enquiry.delivery_cost_per_box || data.settings.deliveryPerBox,
+    productRate,
+    deliveryRate,
     profitRate,
     foodOpenPct: data.settings.foodOpenPct,
     foodReservePct: data.settings.foodReservePct,
   });
 
   const rawForecast = forecastKeyRawMaterials({
-    scaledMenu: enquiry.scaled_menu,
+    scaledMenu: effectiveMenuForCalc,
     selectedMeals: confirmedMeals.map(
       (m) => m.meal.toLowerCase() as "breakfast" | "lunch" | "dinner"
     ),
@@ -426,15 +526,20 @@ function ConvertEnquiryModal({
   });
 
   function toggleConfirmedMeal(slot: MealSlot) {
-    setCustomAllocation(null);
-    setConfirmedMeals((prev) => {
-      const exists = prev.some((m) => m.meal === slot.meal);
-      if (exists) {
-        if (prev.length === 1) return prev;
-        return prev.filter((m) => m.meal !== slot.meal);
-      }
-      return [...prev, slot];
-    });
+    const exists = confirmedMeals.some((m) => m.meal === slot.meal);
+    if (exists && confirmedMeals.length === 1) return;
+    const nextMeals = exists
+      ? confirmedMeals.filter((m) => m.meal !== slot.meal)
+      : [...confirmedMeals, slot];
+    setConfirmedMeals(nextMeals);
+    syncPriceFromParams(
+      nextMeals,
+      durationDays,
+      schedule,
+      productRate,
+      deliveryRate,
+      profitRate
+    );
   }
 
   async function handleConfirm() {
@@ -467,8 +572,8 @@ function ConvertEnquiryModal({
         paidAmount,
         method,
         dueDate: balanceAmount > 0 ? dueDate : null,
-        productRate: enquiry.product_cost_per_box || data.settings.productPerBox,
-        deliveryRate: enquiry.delivery_cost_per_box || data.settings.deliveryPerBox,
+        productRate,
+        deliveryRate,
         profitRate,
         customAllocation,
       });
@@ -503,14 +608,18 @@ function ConvertEnquiryModal({
               onChange={(e) => {
                 const t = e.target.value as "trial" | "package";
                 setPlanType(t);
-                if (t === "trial") {
-                  setDurationDays(5);
-                  setSchedule("mon_to_fri");
-                } else {
-                  setDurationDays(26);
-                  setSchedule("mon_to_sat");
-                }
-                setCustomAllocation(null);
+                const nextDays = t === "trial" ? 6 : 26;
+                const nextSched: Schedule = nextDays <= 5 ? "mon_to_fri" : "mon_to_sat";
+                setDurationDays(nextDays);
+                setSchedule(nextSched);
+                syncPriceFromParams(
+                  confirmedMeals,
+                  nextDays,
+                  nextSched,
+                  productRate,
+                  deliveryRate,
+                  profitRate
+                );
               }}
               className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm font-semibold"
             >
@@ -520,19 +629,80 @@ function ConvertEnquiryModal({
           </div>
           <div>
             <label className="text-xs font-semibold text-muted-foreground">
-              Duration (Days)
+              Duration (Days) · Schedule
             </label>
-            <input
-              type="number"
-              min={1}
-              max={26}
-              value={durationDays}
-              onChange={(e) => {
-                setDurationDays(Number(e.target.value) || 1);
-                setCustomAllocation(null);
-              }}
-              className="mt-1 w-full rounded-xl border px-3 py-2 text-sm font-semibold"
-            />
+            <div className="mt-1 flex gap-1.5">
+              <input
+                type="number"
+                min={1}
+                max={26}
+                value={durationDays}
+                onChange={(e) => {
+                  const nextDays = Math.max(1, Math.min(26, Number(e.target.value) || 1));
+                  const nextSched: Schedule = nextDays <= 22 ? "mon_to_fri" : "mon_to_sat";
+                  setDurationDays(nextDays);
+                  setSchedule(nextSched);
+                  syncPriceFromParams(
+                    confirmedMeals,
+                    nextDays,
+                    nextSched,
+                    productRate,
+                    deliveryRate,
+                    profitRate
+                  );
+                }}
+                className="w-20 rounded-xl border px-3 py-2 text-sm font-semibold"
+              />
+              <select
+                value={schedule}
+                onChange={(e) => {
+                  const nextSched = e.target.value as Schedule;
+                  setSchedule(nextSched);
+                  syncPriceFromParams(
+                    confirmedMeals,
+                    durationDays,
+                    nextSched,
+                    productRate,
+                    deliveryRate,
+                    profitRate
+                  );
+                }}
+                className="flex-1 rounded-xl border bg-card px-2 py-2 text-xs font-semibold"
+              >
+                <option value="mon_to_fri">Mon–Fri</option>
+                <option value="mon_to_sat">Mon–Sat</option>
+              </select>
+            </div>
+            <div className="mt-1 flex gap-1 text-[10px]">
+              {[6, 22, 26].map((presetDays) => (
+                <button
+                  key={presetDays}
+                  type="button"
+                  onClick={() => {
+                    const nextSched: Schedule =
+                      presetDays === 22 ? "mon_to_fri" : "mon_to_sat";
+                    setDurationDays(presetDays);
+                    setSchedule(nextSched);
+                    setPlanType(presetDays <= 6 ? "trial" : "package");
+                    syncPriceFromParams(
+                      confirmedMeals,
+                      presetDays,
+                      nextSched,
+                      productRate,
+                      deliveryRate,
+                      profitRate
+                    );
+                  }}
+                  className={`rounded border px-1.5 py-0.5 font-semibold ${
+                    durationDays === presetDays
+                      ? "border-primary bg-primary/10 text-primary"
+                      : "text-muted-foreground hover:bg-muted"
+                  }`}
+                >
+                  {presetDays}d
+                </button>
+              ))}
+            </div>
           </div>
           <div>
             <label className="text-xs font-semibold text-muted-foreground">
@@ -598,6 +768,39 @@ function ConvertEnquiryModal({
           />
         </div>
 
+        <div className="rounded-xl border border-primary/20 bg-accent/30 px-3 py-2 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>
+              Live Plan Price ({boxes} boxes:{" "}
+              {confirmedMeals.map((m) => m.meal).join(" + ")} · {durationDays}d):{" "}
+              <strong className="text-primary">{rupee(livePricing.finalTotal)}</strong>
+              {livePricing.discountAmount > 0 && (
+                <span className="ml-1 text-amber-700">
+                  (-{rupee(livePricing.discountAmount)} discount)
+                </span>
+              )}
+            </span>
+            {totalAmount !== livePricing.finalTotal && (
+              <button
+                type="button"
+                onClick={() =>
+                  syncPriceFromParams(
+                    confirmedMeals,
+                    durationDays,
+                    schedule,
+                    productRate,
+                    deliveryRate,
+                    profitRate
+                  )
+                }
+                className="rounded border border-primary/40 bg-card px-2 py-0.5 text-[11px] font-semibold text-primary hover:bg-primary/10"
+              >
+                Reset to {rupee(livePricing.finalTotal)}
+              </button>
+            )}
+          </div>
+        </div>
+
         <div className="grid gap-3 sm:grid-cols-4">
           <div>
             <label className="text-xs font-semibold text-muted-foreground">
@@ -618,6 +821,7 @@ function ConvertEnquiryModal({
               type="number"
               value={paidAmount}
               onChange={(e) => {
+                setPaidManuallyEdited(true);
                 setPaidAmount(Number(e.target.value) || 0);
                 setCustomAllocation(null);
               }}
@@ -670,6 +874,22 @@ function ConvertEnquiryModal({
           autoSplit={splitPreview}
           foodOpenPct={data.settings.foodOpenPct}
           foodReservePct={data.settings.foodReservePct}
+          productRate={productRate}
+          deliveryRate={deliveryRate}
+          profitRate={profitRate}
+          onRatesChange={(nextRates) => {
+            setProductRate(nextRates.productRate);
+            setDeliveryRate(nextRates.deliveryRate);
+            setProfitRate(nextRates.profitRate);
+            syncPriceFromParams(
+              confirmedMeals,
+              durationDays,
+              schedule,
+              nextRates.productRate,
+              nextRates.deliveryRate,
+              nextRates.profitRate
+            );
+          }}
           value={customAllocation}
           onChange={setCustomAllocation}
         >
@@ -1315,6 +1535,15 @@ function EditEnquiryModal({
             autoSplit={autoSplit}
             foodOpenPct={data.settings.foodOpenPct}
             foodReservePct={data.settings.foodReservePct}
+            productRate={productPerBox}
+            deliveryRate={deliveryPerBox}
+            profitRate={profitPerBox}
+            onRatesChange={(nextRates) => {
+              setProductPerBox(nextRates.productRate);
+              setDeliveryPerBox(nextRates.deliveryRate);
+              setProfitPerBox(nextRates.profitRate);
+              setCustomAllocation(null);
+            }}
             value={customAllocation}
             onChange={setCustomAllocation}
           />

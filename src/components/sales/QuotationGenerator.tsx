@@ -198,7 +198,72 @@ export function QuotationGenerator({
   const [newIngSelection, setNewIngSelection] = useState<string>("Egg");
   const [editingMenuKey, setEditingMenuKey] = useState<string | null>(null);
 
+  const [generatedSnapshot, setGeneratedSnapshot] = useState<{
+    selectedMeals: MealType[];
+    dailyTargets: TargetMacrosInput;
+    customizeSplit: boolean;
+    goal: Goal;
+    dietPreference: DietPreference;
+    customMealTargets: Partial<Record<MealType, Partial<TargetMacrosInput>>>;
+  }>(() => ({
+    selectedMeals,
+    dailyTargets,
+    customizeSplit,
+    goal,
+    dietPreference,
+    customMealTargets,
+  }));
+
+  const isPlanStale = useMemo(
+    () =>
+      JSON.stringify(generatedSnapshot) !==
+      JSON.stringify({
+        selectedMeals,
+        dailyTargets,
+        customizeSplit,
+        goal,
+        dietPreference,
+        customMealTargets,
+      }),
+    [
+      generatedSnapshot,
+      selectedMeals,
+      dailyTargets,
+      customizeSplit,
+      goal,
+      dietPreference,
+      customMealTargets,
+    ]
+  );
+
+  function handleGenerateMealPlan() {
+    setGeneratedSnapshot({
+      selectedMeals: [...selectedMeals],
+      dailyTargets: { ...dailyTargets },
+      customizeSplit,
+      goal,
+      dietPreference,
+      customMealTargets: JSON.parse(JSON.stringify(customMealTargets)),
+    });
+    setEditedMealsByKey({});
+    setEditingMenuKey(null);
+    setCustomAllocation(null);
+    setShowPreview(true);
+    toast.success("6-Day Meal Plan regenerated with updated targets & rules!");
+  }
+
   const perMealTargets = useMemo(
+    () =>
+      resolvePerMealTargets({
+        selectedMeals: generatedSnapshot.selectedMeals,
+        dailyTarget: generatedSnapshot.dailyTargets,
+        customize: generatedSnapshot.customizeSplit,
+        customTargets: generatedSnapshot.customMealTargets,
+      }),
+    [generatedSnapshot]
+  );
+
+  const liveInputPerMealTargets = useMemo(
     () =>
       resolvePerMealTargets({
         selectedMeals,
@@ -213,16 +278,16 @@ export function QuotationGenerator({
     () =>
       buildScaledSixDayMenu(
         {
-          selectedMeals,
-          dailyTarget: dailyTargets,
-          customize: customizeSplit,
-          goal,
-          dietPreference,
-          customTargets: customMealTargets,
+          selectedMeals: generatedSnapshot.selectedMeals,
+          dailyTarget: generatedSnapshot.dailyTargets,
+          customize: generatedSnapshot.customizeSplit,
+          goal: generatedSnapshot.goal,
+          dietPreference: generatedSnapshot.dietPreference,
+          customTargets: generatedSnapshot.customMealTargets,
         },
         data.masterMenu
       ),
-    [selectedMeals, dailyTargets, customizeSplit, goal, dietPreference, customMealTargets, data.masterMenu]
+    [generatedSnapshot, data.masterMenu]
   );
 
   useEffect(() => {
@@ -239,12 +304,18 @@ export function QuotationGenerator({
   );
 
   const scaledMenu = useMemo(
-    () => fullAll3Menu.filter((m) => selectedMeals.includes(m.meal)),
-    [fullAll3Menu, selectedMeals]
+    () =>
+      fullAll3Menu.filter((m) =>
+        generatedSnapshot.selectedMeals.includes(m.meal)
+      ),
+    [fullAll3Menu, generatedSnapshot.selectedMeals]
   );
 
   const internalAllMealsMenu = useMemo(() => {
-    const adapted = adaptMenuForDiet(data.masterMenu, dietPreference);
+    const adapted = adaptMenuForDiet(
+      data.masterMenu,
+      generatedSnapshot.dietPreference
+    );
     const mealOrder: MealType[] = ["breakfast", "lunch", "dinner"];
     return DAYS_OF_WEEK.flatMap((day) =>
       mealOrder.map((meal) => {
@@ -256,8 +327,8 @@ export function QuotationGenerator({
           mealObj: scaleMealToTarget(
             baseMeal,
             perMealTargets[meal],
-            goal,
-            customizeSplit
+            generatedSnapshot.goal,
+            generatedSnapshot.customizeSplit
           ),
           isSelected: false,
         };
@@ -265,14 +336,7 @@ export function QuotationGenerator({
     ).filter(
       (x): x is { mealObj: ScaledMeal; isSelected: boolean } => Boolean(x)
     );
-  }, [
-    data.masterMenu,
-    dietPreference,
-    scaledMenu,
-    perMealTargets,
-    goal,
-    customizeSplit,
-  ]);
+  }, [data.masterMenu, generatedSnapshot, scaledMenu, perMealTargets]);
 
   const planMatrix = useMemo(
     () =>
@@ -470,6 +534,16 @@ export function QuotationGenerator({
     if (!name.trim() || !phone.trim()) {
       toast.error("Please enter Customer Name and Phone Number first.");
       return;
+    }
+    if (isPlanStale) {
+      setGeneratedSnapshot({
+        selectedMeals: [...selectedMeals],
+        dailyTargets: { ...dailyTargets },
+        customizeSplit,
+        goal,
+        dietPreference,
+        customMealTargets: JSON.parse(JSON.stringify(customMealTargets)),
+      });
     }
     setShowPreview(true);
     setPreviewMode("client");
@@ -1020,7 +1094,7 @@ export function QuotationGenerator({
                       <span key={m}>
                         {MEAL_LABEL_MAP[m]}:{" "}
                         <strong className="text-foreground">
-                          {perMealTargets[m].protein}g P · {perMealTargets[m].calories} kcal
+                          {liveInputPerMealTargets[m].protein}g P · {liveInputPerMealTargets[m].calories} kcal
                         </strong>
                       </span>
                     ))}
@@ -1045,7 +1119,7 @@ export function QuotationGenerator({
                           </span>
                           <input
                             type="number"
-                            value={perMealTargets[m].protein}
+                            value={liveInputPerMealTargets[m].protein}
                             onChange={(e) =>
                               setCustomMealTargets((prev) => ({
                                 ...prev,
@@ -1064,7 +1138,7 @@ export function QuotationGenerator({
                           </span>
                           <input
                             type="number"
-                            value={perMealTargets[m].carbs}
+                            value={liveInputPerMealTargets[m].carbs}
                             onChange={(e) =>
                               setCustomMealTargets((prev) => ({
                                 ...prev,
@@ -1083,7 +1157,7 @@ export function QuotationGenerator({
                           </span>
                           <input
                             type="number"
-                            value={perMealTargets[m].calories}
+                            value={liveInputPerMealTargets[m].calories}
                             onChange={(e) =>
                               setCustomMealTargets((prev) => ({
                                 ...prev,
@@ -1102,6 +1176,31 @@ export function QuotationGenerator({
                 </div>
               </div>
             )}
+
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t pt-4">
+              <div className="text-xs">
+                {isPlanStale ? (
+                  <span className="font-semibold text-amber-700">
+                    Targets or meal slots updated — click{" "}
+                    <strong>Generate Meal Plan</strong> to recalculate the 6-day
+                    menu, macros &amp; costs.
+                  </span>
+                ) : (
+                  <span className="text-muted-foreground">
+                    6-day meal plan matches current Step 2 targets &amp; meal slots.
+                  </span>
+                )}
+              </div>
+              <Button
+                type="button"
+                size="md"
+                onClick={handleGenerateMealPlan}
+                className={isPlanStale ? "ring-2 ring-amber-400/70" : ""}
+              >
+                <Sparkles className="h-4 w-4" />{" "}
+                {isPlanStale ? "Generate Meal Plan *" : "Generate Meal Plan"}
+              </Button>
+            </div>
           </Card>
         </div>
 
@@ -1246,6 +1345,15 @@ export function QuotationGenerator({
                 autoSplit={autoAllocationPreview}
                 foodOpenPct={data.settings.foodOpenPct}
                 foodReservePct={data.settings.foodReservePct}
+                productRate={productPerBox}
+                deliveryRate={deliveryPerBox}
+                profitRate={profitPerBox}
+                onRatesChange={(nextRates) => {
+                  setProductPerBox(nextRates.productRate);
+                  setDeliveryPerBox(nextRates.deliveryRate);
+                  setProfitPerBoxOverride(nextRates.profitRate);
+                  setCustomAllocation(null);
+                }}
                 value={customAllocation}
                 onChange={setCustomAllocation}
               />

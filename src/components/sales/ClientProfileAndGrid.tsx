@@ -946,6 +946,11 @@ function UpgradeOrRenewModal({
   const [paidAmount, setPaidAmount] = useState(sub.package_amount || 0);
   const [method, setMethod] = useState("UPI");
   const [dueDate, setDueDate] = useState(addDays(todayISO(), 5));
+  const [productRate, setProductRate] = useState(data.settings.productPerBox);
+  const [deliveryRate, setDeliveryRate] = useState(data.settings.deliveryPerBox);
+  const [profitRate, setProfitRate] = useState(
+    defaultProfitPerBox(sub.meals.length, data.settings)
+  );
   const [customAllocation, setCustomAllocation] =
     useState<CustomAllocationOverride | null>(null);
 
@@ -953,9 +958,9 @@ function UpgradeOrRenewModal({
   const splitPreview = calculatePaymentSplit({
     amountPaid: paidAmount,
     totalBoxes: boxes,
-    productRate: data.settings.productPerBox,
-    deliveryRate: data.settings.deliveryPerBox,
-    profitRate: defaultProfitPerBox(sub.meals.length, data.settings),
+    productRate,
+    deliveryRate,
+    profitRate,
     foodOpenPct: data.settings.foodOpenPct,
     foodReservePct: data.settings.foodReservePct,
   });
@@ -1117,6 +1122,15 @@ function UpgradeOrRenewModal({
           autoSplit={splitPreview}
           foodOpenPct={data.settings.foodOpenPct}
           foodReservePct={data.settings.foodReservePct}
+          productRate={productRate}
+          deliveryRate={deliveryRate}
+          profitRate={profitRate}
+          onRatesChange={(nextRates) => {
+            setProductRate(nextRates.productRate);
+            setDeliveryRate(nextRates.deliveryRate);
+            setProfitRate(nextRates.profitRate);
+            setCustomAllocation(null);
+          }}
           value={customAllocation}
           onChange={setCustomAllocation}
         />
@@ -1771,6 +1785,15 @@ function EditClientPlanAndPaymentModal({
               autoSplit={autoSplit}
               foodOpenPct={data.settings.foodOpenPct}
               foodReservePct={data.settings.foodReservePct}
+              productRate={productRate}
+              deliveryRate={deliveryRate}
+              profitRate={profitRate}
+              onRatesChange={(nextRates) => {
+                setProductRate(nextRates.productRate);
+                setDeliveryRate(nextRates.deliveryRate);
+                setProfitRate(nextRates.profitRate);
+                setCustomAllocation(null);
+              }}
               value={customAllocation}
               onChange={setCustomAllocation}
             />
