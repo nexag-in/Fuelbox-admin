@@ -525,6 +525,90 @@ describe("Scientific BMI, BMR/TDEE, Strict 33.33% Split & Dual-Constraint Scalin
       "C:/Users/tamil/.gemini/antigravity/brain/789a8de2-9c22-47a2-8f94-af6fcdba2eba/scratch/test_quotation_out.pdf",
       outBytes
     );
+
+    // 2 meals checked (Lunch + Dinner only)
+    const matrix2 = calculateThreeTierPlanMatrix({
+      scaledMenu,
+      selectedMeals: ["lunch", "dinner"],
+      trialDays: 4,
+      productPerBox: 20,
+      profitPerBox: 100,
+      deliveryPerBox: 8,
+      discountType: "none",
+      discountValue: 0,
+    });
+    expect(matrix2.selectedMeals).toEqual(["lunch", "dinner"]);
+    expect(matrix2.selectedTotal.trial).toBe(matrix2.lunch.trial + matrix2.dinner.trial);
+    expect(matrix2.selectedTotal.days22).toBe(matrix2.lunch.days22 + matrix2.dinner.days22);
+    expect(matrix2.selectedTotal.days26).toBe(matrix2.lunch.days26 + matrix2.dinner.days26);
+
+    const outBytes2 = await generateClientQuotationPdfBytes(
+      {
+        customerName: "Priya Menon",
+        age: 29,
+        heightCm: 162,
+        weightKg: 64,
+        phone: "9876501234",
+        address: "42 Race Course Road",
+        location: "Race Course",
+        goal: "Weight Loss",
+        dietPreference: "Pure Veg",
+        selectedMeals: ["lunch", "dinner"],
+        planMatrix: matrix2,
+      },
+      {
+        templatePdfBytes: toU8("public/templates/FuelBox_Quotation_updated (3).pdf"),
+        sansRegularBytes: toU8("public/fonts/DejaVuSans.ttf"),
+        sansBoldBytes: toU8("public/fonts/DejaVuSans-Bold.ttf"),
+        serifBoldBytes: toU8("public/fonts/DejaVuSerif-Bold.ttf"),
+      }
+    );
+    expect((await PDFDocument.load(outBytes2)).getPageCount()).toBe(12);
+    fs.writeFileSync(
+      "C:/Users/tamil/.gemini/antigravity/brain/789a8de2-9c22-47a2-8f94-af6fcdba2eba/scratch/test_quotation_2meals.pdf",
+      outBytes2
+    );
+
+    // 1 meal checked (Lunch only)
+    const matrix1 = calculateThreeTierPlanMatrix({
+      scaledMenu,
+      selectedMeals: ["lunch"],
+      trialDays: 6,
+      productPerBox: 20,
+      profitPerBox: 100,
+      deliveryPerBox: 8,
+      discountType: "flat",
+      discountValue: 200,
+    });
+    expect(matrix1.selectedMeals).toEqual(["lunch"]);
+    expect(matrix1.selectedTotal.days26).toBe(matrix1.lunch.days26);
+
+    const outBytes1 = await generateClientQuotationPdfBytes(
+      {
+        customerName: "Karthik Raja",
+        age: 31,
+        heightCm: 175,
+        weightKg: 72,
+        phone: "9842211223",
+        address: "88 DB Road",
+        location: "RS Puram",
+        goal: "Healthy Meal",
+        dietPreference: "Non-Veg",
+        selectedMeals: ["lunch"],
+        planMatrix: matrix1,
+      },
+      {
+        templatePdfBytes: toU8("public/templates/FuelBox_Quotation_updated (3).pdf"),
+        sansRegularBytes: toU8("public/fonts/DejaVuSans.ttf"),
+        sansBoldBytes: toU8("public/fonts/DejaVuSans-Bold.ttf"),
+        serifBoldBytes: toU8("public/fonts/DejaVuSerif-Bold.ttf"),
+      }
+    );
+    expect((await PDFDocument.load(outBytes1)).getPageCount()).toBe(12);
+    fs.writeFileSync(
+      "C:/Users/tamil/.gemini/antigravity/brain/789a8de2-9c22-47a2-8f94-af6fcdba2eba/scratch/test_quotation_1meal.pdf",
+      outBytes1
+    );
   });
 
   it("uses the 25-ingredient standardized nutrition table dynamically (including Fiber) with zero hardcoded dish macros", () => {

@@ -1,6 +1,19 @@
 import fontkit from "@pdf-lib/fontkit";
 import { jsPDF } from "jspdf";
-import { PDFDocument, rgb, type PDFFont } from "pdf-lib";
+import {
+  PDFDocument,
+  appendBezierCurve,
+  closePath,
+  fill,
+  lineTo,
+  moveTo,
+  popGraphicsState,
+  pushGraphicsState,
+  rgb,
+  setFillingRgbColor,
+  type PDFPage,
+  type PDFFont,
+} from "pdf-lib";
 import {
   TFB_STICKER_PHONE,
   TFB_STICKER_TAGLINE,
@@ -9,6 +22,7 @@ import {
   formatStickerSlotLabel,
   isMealNonVeg,
 } from "@/components/shared/StickerCard";
+import type { MealType } from "./master-menu";
 import type { ScaledMeal, ThreeTierPlanPrices } from "./scaling";
 
 export interface ClientQuotationPdfInput {
@@ -21,6 +35,7 @@ export interface ClientQuotationPdfInput {
   location: string;
   goal: string;
   dietPreference: string;
+  selectedMeals?: MealType[];
   planMatrix: ThreeTierPlanPrices;
 }
 
@@ -40,6 +55,61 @@ const COLOR_CREAM = rgb(0.941176, 0.921569, 0.882353);
 const COLOR_WHITE = rgb(1, 1, 1);
 const COLOR_INPUT_BG = rgb(0.941, 0.953, 1);
 const COLOR_INPUT_TEXT = rgb(0.35, 0.35, 0.38);
+const COLOR_ROW_SUB = rgb(0.45, 0.45, 0.4);
+const COLOR_DIVIDER = rgb(0.88, 0.9, 0.88);
+
+function drawRoundedRectPdf(
+  page: PDFPage,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  radius: number,
+  colorRgb: [number, number, number],
+  topOnly = false
+) {
+  const x0 = x;
+  const y0 = y;
+  const x1 = x + width;
+  const y1 = y + height;
+  const r = Math.min(radius, width / 2, height / 2);
+  const c = r * 0.55228475;
+
+  if (topOnly) {
+    page.pushOperators(
+      pushGraphicsState(),
+      setFillingRgbColor(colorRgb[0], colorRgb[1], colorRgb[2]),
+      moveTo(x0, y0),
+      lineTo(x1, y0),
+      lineTo(x1, y1 - r),
+      appendBezierCurve(x1, y1 - r + c, x1 - r + c, y1, x1 - r, y1),
+      lineTo(x0 + r, y1),
+      appendBezierCurve(x0 + r - c, y1, x0, y1 - r + c, x0, y1 - r),
+      lineTo(x0, y0),
+      closePath(),
+      fill(),
+      popGraphicsState()
+    );
+    return;
+  }
+
+  page.pushOperators(
+    pushGraphicsState(),
+    setFillingRgbColor(colorRgb[0], colorRgb[1], colorRgb[2]),
+    moveTo(x0 + r, y0),
+    lineTo(x1 - r, y0),
+    appendBezierCurve(x1 - r + c, y0, x1, y0 + r - c, x1, y0 + r),
+    lineTo(x1, y1 - r),
+    appendBezierCurve(x1, y1 - r + c, x1 - r + c, y1, x1 - r, y1),
+    lineTo(x0 + r, y1),
+    appendBezierCurve(x0 + r - c, y1, x0, y1 - r + c, x0, y1 - r),
+    lineTo(x0, y0 + r),
+    appendBezierCurve(x0, y0 + r - c, x0 + r - c, y0, x0 + r, y0),
+    closePath(),
+    fill(),
+    popGraphicsState()
+  );
+}
 
 function formatInrAmount(n: number): string {
   return `₹${Math.max(0, Math.round(n)).toLocaleString("en-IN")}`;
@@ -263,14 +333,103 @@ export async function generateClientQuotationPdfBytes(
     COLOR_CREAM
   );
 
-  // 3. Pricing Table Trial Column Header (22 DAYS & 26 DAYS stay fixed)
-  const { trialDays, breakfast, lunch, dinner, all3Meals } = input.planMatrix;
+  // 3. Conditional Pricing Table (Show ONLY checked meal slots, shifted cleanly upward)
+  const { trialDays, breakfast, lunch, dinner } = input.planMatrix;
+  const canonicalOrder: MealType[] = ["breakfast", "lunch", "dinner"];
+  const rawSelection =
+    input.selectedMeals && input.selectedMeals.length > 0
+      ? input.selectedMeals
+      : input.planMatrix.selectedMeals && input.planMatrix.selectedMeals.length > 0
+        ? input.planMatrix.selectedMeals
+        : canonicalOrder;
+  const activeMeals = canonicalOrder.filter((m) => rawSelection.includes(m));
+
+  // Update header subtitle below "Your Quotation" when fewer than 3 meals are selected
+  if (activeMeals.length < 3) {
+    page8.drawRectangle({
+      x: 38,
+      y: 763,
+      width: 320,
+      height: 18,
+      color: COLOR_FOREST,
+    });
+    page8.drawText("Selected meals, priced per plan length", {
+      x: 40,
+      y: 770,
+      size: 9,
+      font: sansFont,
+      color: COLOR_CREAM,
+    });
+  }
+
+  // Cleanly mask the ENTIRE original pricing table card region (40..555, 251..575) with page cream bg
   page8.drawRectangle({
-    x: 215,
-    y: 535,
-    width: 98,
-    height: 34,
-    color: COLOR_FOREST,
+    x: 38,
+    y: 249,
+    width: 519,
+    height: 328,
+    color: COLOR_CREAM,
+  });
+
+  const mealMeta: Record<
+    MealType,
+    { label: string; subtitle: string; vals: { trial: number; days22: number; days26: number } }
+  > = {
+    breakfast: {
+      label: "Breakfast",
+      subtitle: "Delivered 8 - 9 AM",
+      vals: breakfast,
+    },
+    lunch: {
+      label: "Lunch",
+      subtitle: "Delivered 1 - 2 PM",
+      vals: lunch,
+    },
+    dinner: {
+      label: "Dinner",
+      subtitle: "Delivered 8 - 9 PM",
+      vals: dinner,
+    },
+  };
+
+  const cardTop = 575;
+  const headerBottom = 531;
+  const lastTitleY = 498 - (activeMeals.length - 1) * 70;
+  const pillTop = lastTitleY - 43;
+  const pillBottom = pillTop - 58;
+  const cardBottom = pillBottom - 6;
+
+  // White rounded outer pricing card sized tightly to visible rows
+  drawRoundedRectPdf(
+    page8,
+    40,
+    cardBottom,
+    515,
+    cardTop - cardBottom,
+    14,
+    [1, 1, 1],
+    false
+  );
+
+  // Forest green table header with rounded top corners & square bottom
+  drawRoundedRectPdf(
+    page8,
+    40,
+    headerBottom,
+    515,
+    cardTop - headerBottom,
+    14,
+    [0.109804, 0.227451, 0.172549],
+    true
+  );
+
+  // Table header column labels
+  page8.drawText("MEAL", {
+    x: 58,
+    y: 549,
+    size: 8.5,
+    font: sansBoldFont,
+    color: COLOR_GOLD,
   });
   drawRightAligned(
     page8,
@@ -290,91 +449,139 @@ export async function generateClientQuotationPdfBytes(
     7,
     COLOR_CREAM
   );
+  drawRightAligned(page8, "22 DAYS", 420, 554, sansBoldFont, 8.5, COLOR_GOLD);
+  drawRightAligned(page8, "Mon to Fri", 420, 541, sansFont, 7, COLOR_CREAM);
+  drawRightAligned(page8, "26 DAYS", 537, 554, sansBoldFont, 8.5, COLOR_GOLD);
+  drawRightAligned(page8, "Mon to Sat", 537, 541, sansFont, 7, COLOR_CREAM);
 
-  // 4. Pricing Table Values
-  const priceRows: {
-    y: number;
-    maskY: number;
-    maskH: number;
-    maskW: number;
-    bgColor: ReturnType<typeof rgb>;
-    fontSize: number;
-    vals: { trial: number; days22: number; days26: number };
-  }[] = [
-    {
-      y: 492,
-      maskY: 475,
-      maskH: 42,
-      maskW: 335,
-      bgColor: COLOR_WHITE,
-      fontSize: 13,
-      vals: breakfast,
-    },
-    {
-      y: 422,
-      maskY: 405,
-      maskH: 42,
-      maskW: 335,
-      bgColor: COLOR_WHITE,
-      fontSize: 13,
-      vals: lunch,
-    },
-    {
-      y: 352,
-      maskY: 335,
-      maskH: 42,
-      maskW: 335,
-      bgColor: COLOR_WHITE,
-      fontSize: 13,
-      vals: dinner,
-    },
-    {
-      y: 282,
-      maskY: 267,
-      maskH: 38,
-      maskW: 332,
-      bgColor: COLOR_CREAM,
-      fontSize: 14,
-      vals: all3Meals,
-    },
-  ];
+  // Render ONLY checked meal rows, cleanly stacked upward
+  activeMeals.forEach((mealKey, idx) => {
+    const info = mealMeta[mealKey];
+    const titleY = 498 - idx * 70;
+    const subY = titleY - 15;
+    const priceY = titleY - 6;
 
-  for (const r of priceRows) {
-    page8.drawRectangle({
-      x: 210,
-      y: r.maskY,
-      width: r.maskW,
-      height: r.maskH,
-      color: r.bgColor,
+    page8.drawText(info.label, {
+      x: 58,
+      y: titleY,
+      size: 12,
+      font: sansBoldFont,
+      color: COLOR_FOREST,
+    });
+    page8.drawText(info.subtitle, {
+      x: 58,
+      y: subY,
+      size: 8,
+      font: sansFont,
+      color: COLOR_ROW_SUB,
     });
     drawRightAligned(
       page8,
-      formatInrAmount(r.vals.trial),
+      formatInrAmount(info.vals.trial),
       300,
-      r.y,
+      priceY,
       serifBoldFont,
-      r.fontSize,
+      13,
       COLOR_FOREST
     );
     drawRightAligned(
       page8,
-      formatInrAmount(r.vals.days22),
+      formatInrAmount(info.vals.days22),
       420,
-      r.y,
+      priceY,
       serifBoldFont,
-      r.fontSize,
+      13,
       COLOR_FOREST
     );
     drawRightAligned(
       page8,
-      formatInrAmount(r.vals.days26),
+      formatInrAmount(info.vals.days26),
       537,
-      r.y,
+      priceY,
       serifBoldFont,
-      r.fontSize,
+      13,
       COLOR_FOREST
     );
-  }
+
+    if (idx < activeMeals.length - 1) {
+      const dividerY = titleY - 37;
+      page8.drawLine({
+        start: { x: 58, y: dividerY },
+        end: { x: 537, y: dividerY },
+        thickness: 1,
+        color: COLOR_DIVIDER,
+      });
+    }
+  });
+
+  // Recalculate Total row across ONLY the selected meal slots
+  const totalTrial = activeMeals.reduce((s, m) => s + mealMeta[m].vals.trial, 0);
+  const total22 = activeMeals.reduce((s, m) => s + mealMeta[m].vals.days22, 0);
+  const total26 = activeMeals.reduce((s, m) => s + mealMeta[m].vals.days26, 0);
+
+  const selectedLabels = activeMeals.map((m) => mealMeta[m].label);
+  const totalTitle =
+    activeMeals.length === 3
+      ? "All 3 Meals"
+      : `Total (${selectedLabels.join(" + ")})`;
+  const totalSubtitle =
+    activeMeals.length === 3
+      ? "Breakfast + Lunch + Dinner"
+      : `${activeMeals.length} Selected ${activeMeals.length === 1 ? "Meal" : "Meals"}`;
+
+  // Cream rounded summary total pill directly below last visible meal row
+  drawRoundedRectPdf(
+    page8,
+    48,
+    pillBottom,
+    499,
+    pillTop - pillBottom,
+    10,
+    [0.941176, 0.921569, 0.882353],
+    false
+  );
+
+  page8.drawText(totalTitle, {
+    x: 58,
+    y: pillTop - 27,
+    size: 12,
+    font: sansBoldFont,
+    color: COLOR_FOREST,
+  });
+  page8.drawText(totalSubtitle, {
+    x: 58,
+    y: pillTop - 42,
+    size: 8,
+    font: sansFont,
+    color: COLOR_ROW_SUB,
+  });
+  drawRightAligned(
+    page8,
+    formatInrAmount(totalTrial),
+    300,
+    pillTop - 33,
+    serifBoldFont,
+    14,
+    COLOR_FOREST
+  );
+  drawRightAligned(
+    page8,
+    formatInrAmount(total22),
+    420,
+    pillTop - 33,
+    serifBoldFont,
+    14,
+    COLOR_FOREST
+  );
+  drawRightAligned(
+    page8,
+    formatInrAmount(total26),
+    537,
+    pillTop - 33,
+    serifBoldFont,
+    14,
+    COLOR_FOREST
+  );
 
   return pdfDoc.save();
 }

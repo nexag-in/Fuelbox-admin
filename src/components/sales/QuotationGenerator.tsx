@@ -242,6 +242,7 @@ export function QuotationGenerator({
     () =>
       calculateThreeTierPlanMatrix({
         scaledMenu: fullAll3Menu,
+        selectedMeals,
         trialDays,
         productPerBox,
         profitPerBox,
@@ -251,6 +252,7 @@ export function QuotationGenerator({
       }),
     [
       fullAll3Menu,
+      selectedMeals,
       trialDays,
       productPerBox,
       profitPerBox,
@@ -492,6 +494,7 @@ export function QuotationGenerator({
         location: location.trim(),
         goal,
         dietPreference,
+        selectedMeals,
         planMatrix,
       });
 
@@ -927,23 +930,29 @@ export function QuotationGenerator({
                     <tbody>
                       {(
                         [
-                          ["Breakfast", planMatrix.breakfast],
-                          ["Lunch", planMatrix.lunch],
-                          ["Dinner", planMatrix.dinner],
+                          ["breakfast", "Breakfast", planMatrix.breakfast],
+                          ["lunch", "Lunch", planMatrix.lunch],
+                          ["dinner", "Dinner", planMatrix.dinner],
                         ] as const
-                      ).map(([lbl, vals]) => (
-                        <tr key={lbl} className="border-b last:border-0">
-                          <td className="p-2 text-left font-medium">{lbl}</td>
-                          <td className="p-2 font-semibold">{rupee(vals.trial)}</td>
-                          <td className="p-2 font-semibold">{rupee(vals.days22)}</td>
-                          <td className="p-2 font-semibold">{rupee(vals.days26)}</td>
-                        </tr>
-                      ))}
+                      )
+                        .filter(([key]) => planMatrix.selectedMeals.includes(key))
+                        .map(([key, lbl, vals]) => (
+                          <tr key={key} className="border-b last:border-0">
+                            <td className="p-2 text-left font-medium">{lbl}</td>
+                            <td className="p-2 font-semibold">{rupee(vals.trial)}</td>
+                            <td className="p-2 font-semibold">{rupee(vals.days22)}</td>
+                            <td className="p-2 font-semibold">{rupee(vals.days26)}</td>
+                          </tr>
+                        ))}
                       <tr className="bg-accent/60 font-bold text-primary">
-                        <td className="p-2 text-left">All 3 Meals</td>
-                        <td className="p-2">{rupee(planMatrix.all3Meals.trial)}</td>
-                        <td className="p-2">{rupee(planMatrix.all3Meals.days22)}</td>
-                        <td className="p-2">{rupee(planMatrix.all3Meals.days26)}</td>
+                        <td className="p-2 text-left">
+                          {planMatrix.selectedMeals.length === 3
+                            ? "All 3 Meals"
+                            : `Total (${planMatrix.selectedMeals.map((m) => MEAL_LABEL_MAP[m]).join(" + ")})`}
+                        </td>
+                        <td className="p-2">{rupee(planMatrix.selectedTotal.trial)}</td>
+                        <td className="p-2">{rupee(planMatrix.selectedTotal.days22)}</td>
+                        <td className="p-2">{rupee(planMatrix.selectedTotal.days26)}</td>
                       </tr>
                     </tbody>
                   </table>
@@ -1300,6 +1309,7 @@ export function QuotationGenerator({
                           location: location.trim(),
                           goal,
                           dietPreference,
+                          selectedMeals,
                           planMatrix,
                         });
                         toast.success("Quotation PDF downloaded!");
@@ -1345,44 +1355,52 @@ export function QuotationGenerator({
                   <tbody>
                     {(
                       [
-                        ["Breakfast", mealTimes.breakfast, planMatrix.breakfast],
-                        ["Lunch", mealTimes.lunch, planMatrix.lunch],
-                        ["Dinner", mealTimes.dinner, planMatrix.dinner],
+                        ["breakfast", "Breakfast", mealTimes.breakfast, planMatrix.breakfast],
+                        ["lunch", "Lunch", mealTimes.lunch, planMatrix.lunch],
+                        ["dinner", "Dinner", mealTimes.dinner, planMatrix.dinner],
                       ] as const
-                    ).map(([lbl, tm, vals]) => (
-                      <tr key={lbl} className="border-b">
-                        <td className="p-3 text-left">
-                          <div className="font-bold">{lbl}</div>
-                          <div className="text-[10px] text-muted-foreground">
-                            Delivered {tm}
-                          </div>
-                        </td>
-                        <td className="p-3 text-sm font-bold text-primary">
-                          ₹{vals.trial.toLocaleString("en-IN")}
-                        </td>
-                        <td className="p-3 text-sm font-bold text-primary">
-                          ₹{vals.days22.toLocaleString("en-IN")}
-                        </td>
-                        <td className="p-3 text-sm font-bold text-primary">
-                          ₹{vals.days26.toLocaleString("en-IN")}
-                        </td>
-                      </tr>
-                    ))}
+                    )
+                      .filter(([key]) => planMatrix.selectedMeals.includes(key))
+                      .map(([key, lbl, tm, vals]) => (
+                        <tr key={key} className="border-b">
+                          <td className="p-3 text-left">
+                            <div className="font-bold">{lbl}</div>
+                            <div className="text-[10px] text-muted-foreground">
+                              Delivered {tm}
+                            </div>
+                          </td>
+                          <td className="p-3 text-sm font-bold text-primary">
+                            ₹{vals.trial.toLocaleString("en-IN")}
+                          </td>
+                          <td className="p-3 text-sm font-bold text-primary">
+                            ₹{vals.days22.toLocaleString("en-IN")}
+                          </td>
+                          <td className="p-3 text-sm font-bold text-primary">
+                            ₹{vals.days26.toLocaleString("en-IN")}
+                          </td>
+                        </tr>
+                      ))}
                     <tr className="bg-accent/50 font-bold text-primary">
                       <td className="p-3 text-left">
-                        <div>All 3 Meals</div>
+                        <div>
+                          {planMatrix.selectedMeals.length === 3
+                            ? "All 3 Meals"
+                            : `Total (${planMatrix.selectedMeals.map((m) => MEAL_LABEL_MAP[m]).join(" + ")})`}
+                        </div>
                         <div className="text-[10px] font-normal text-muted-foreground">
-                          Breakfast + Lunch + Dinner
+                          {planMatrix.selectedMeals.length === 3
+                            ? "Breakfast + Lunch + Dinner"
+                            : `${planMatrix.selectedMeals.length} Selected ${planMatrix.selectedMeals.length === 1 ? "Meal" : "Meals"}`}
                         </div>
                       </td>
                       <td className="p-3 text-base">
-                        ₹{planMatrix.all3Meals.trial.toLocaleString("en-IN")}
+                        ₹{planMatrix.selectedTotal.trial.toLocaleString("en-IN")}
                       </td>
                       <td className="p-3 text-base">
-                        ₹{planMatrix.all3Meals.days22.toLocaleString("en-IN")}
+                        ₹{planMatrix.selectedTotal.days22.toLocaleString("en-IN")}
                       </td>
                       <td className="p-3 text-base">
-                        ₹{planMatrix.all3Meals.days26.toLocaleString("en-IN")}
+                        ₹{planMatrix.selectedTotal.days26.toLocaleString("en-IN")}
                       </td>
                     </tr>
                   </tbody>

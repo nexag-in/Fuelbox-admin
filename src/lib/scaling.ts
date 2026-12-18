@@ -1044,14 +1044,17 @@ export function calculateScaledPricing(params: {
 
 export interface ThreeTierPlanPrices {
   trialDays: number;
+  selectedMeals: MealType[];
   breakfast: { trial: number; days22: number; days26: number };
   lunch: { trial: number; days22: number; days26: number };
   dinner: { trial: number; days22: number; days26: number };
+  selectedTotal: { trial: number; days22: number; days26: number };
   all3Meals: { trial: number; days22: number; days26: number };
 }
 
 export function calculateThreeTierPlanMatrix(params: {
   scaledMenu: ScaledMeal[];
+  selectedMeals?: MealType[];
   trialDays: number;
   productPerBox: number;
   profitPerBox: number;
@@ -1060,6 +1063,13 @@ export function calculateThreeTierPlanMatrix(params: {
   discountValue: number;
 }): ThreeTierPlanPrices {
   const safeTrialDays = Math.max(1, Math.min(26, Math.round(params.trialDays || 6)));
+  const orderedMeals: MealType[] = ["breakfast", "lunch", "dinner"];
+  const activeMeals: MealType[] = orderedMeals.filter((m) =>
+    (params.selectedMeals && params.selectedMeals.length > 0
+      ? params.selectedMeals
+      : orderedMeals
+    ).includes(m)
+  );
 
   const computeColumn = (days: number, schedule: "mon_to_fri" | "mon_to_sat") => {
     const raw = (meal: MealType) =>
@@ -1076,26 +1086,37 @@ export function calculateThreeTierPlanMatrix(params: {
         discountValue: params.discountValue,
       }).finalTotal;
 
-    let b = Math.round(raw("breakfast"));
-    let l = Math.round(raw("lunch"));
-    let d = Math.round(raw("dinner"));
+    const vals: Record<MealType, number> = {
+      breakfast: Math.round(raw("breakfast")),
+      lunch: Math.round(raw("lunch")),
+      dinner: Math.round(raw("dinner")),
+    };
 
     if (params.discountType === "flat" && params.discountValue > 0) {
-      const subSum = Math.max(1, b + l + d);
+      const subSum = Math.max(
+        1,
+        activeMeals.reduce((s, m) => s + vals[m], 0)
+      );
       const disc = Math.min(subSum, Math.round(params.discountValue));
-      const bDisc = Math.round((disc * b) / subSum);
-      const lDisc = Math.round((disc * l) / subSum);
-      const dDisc = disc - bDisc - lDisc;
-      b = Math.max(0, b - bDisc);
-      l = Math.max(0, l - lDisc);
-      d = Math.max(0, d - dDisc);
+      let remaining = disc;
+      activeMeals.forEach((m, idx) => {
+        const portion =
+          idx === activeMeals.length - 1
+            ? remaining
+            : Math.round((disc * vals[m]) / subSum);
+        remaining -= portion;
+        vals[m] = Math.max(0, vals[m] - portion);
+      });
     }
 
+    const selectedSum = activeMeals.reduce((s, m) => s + vals[m], 0);
+
     return {
-      breakfast: b,
-      lunch: l,
-      dinner: d,
-      all3: b + l + d,
+      breakfast: vals.breakfast,
+      lunch: vals.lunch,
+      dinner: vals.dinner,
+      selectedSum,
+      all3: vals.breakfast + vals.lunch + vals.dinner,
     };
   };
 
@@ -1108,9 +1129,11 @@ export function calculateThreeTierPlanMatrix(params: {
 
   return {
     trialDays: safeTrialDays,
+    selectedMeals: activeMeals,
     breakfast: { trial: colTrial.breakfast, days22: col22.breakfast, days26: col26.breakfast },
     lunch: { trial: colTrial.lunch, days22: col22.lunch, days26: col26.lunch },
     dinner: { trial: colTrial.dinner, days22: col22.dinner, days26: col26.dinner },
+    selectedTotal: { trial: colTrial.selectedSum, days22: col22.selectedSum, days26: col26.selectedSum },
     all3Meals: { trial: colTrial.all3, days22: col22.all3, days26: col26.all3 },
   };
 }
