@@ -4,7 +4,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "sonner";
 import type { TfbRole } from "./config/auth";
 import {
-  useReconcileUnifiedNegativeBalancesOnce,
   useStaffSession,
   useTfbData,
   type StaffSession,
@@ -41,7 +40,6 @@ function RoleRoute({
   }
 
   const { data, isLoading, error } = useTfbData(true);
-  useReconcileUnifiedNegativeBalancesOnce(data);
 
   if (isLoading) {
     return (
