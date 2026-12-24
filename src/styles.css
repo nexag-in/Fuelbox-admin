@@ -166,6 +166,70 @@
   font-family: var(--font-serif);
 }
 
+/* Strictly isolated FuelBox Client Dashboard design system for Unified Sales Dashboard */
+.theme-sales {
+  --radius: 1rem;
+  --background: oklch(0.982 0.008 88);
+  --foreground: oklch(0.24 0.03 30);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.24 0.03 30);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.24 0.03 30);
+  --primary: oklch(0.45 0.11 150);
+  --primary-glow: oklch(0.54 0.13 150);
+  --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.951 0.01 85);
+  --secondary-foreground: oklch(0.3 0.03 30);
+  --muted: oklch(0.951 0.01 85);
+  --muted-foreground: oklch(0.5 0.02 50);
+  --accent: oklch(0.93 0.04 150);
+  --accent-foreground: oklch(0.35 0.09 150);
+  --wine: oklch(0.25 0.07 10);
+  --wine-foreground: oklch(0.96 0.01 85);
+  --warning: oklch(0.75 0.15 70);
+  --day-done: #2D6A4F;
+  --day-skip: #EAB308;
+  --day-reject: #DC2626;
+  --day-upcoming: #E8F3EE;
+  --destructive: oklch(0.577 0.245 27.325);
+  --destructive-foreground: oklch(0.984 0.003 247.858);
+  --border: oklch(0.9 0.017 85);
+  --input: oklch(0.9 0.017 85);
+  --ring: oklch(0.45 0.11 150);
+  --chart-1: oklch(0.45 0.11 150);
+  --chart-2: oklch(0.25 0.07 10);
+  --chart-3: oklch(0.75 0.15 70);
+  --chart-4: oklch(0.6 0.1 200);
+  --chart-5: oklch(0.6 0.15 40);
+  --sidebar: oklch(1 0 0);
+  --sidebar-foreground: oklch(0.24 0.03 30);
+  --sidebar-primary: oklch(0.45 0.11 150);
+  --sidebar-primary-foreground: oklch(0.99 0 0);
+  --sidebar-accent: oklch(0.951 0.01 85);
+  --sidebar-accent-foreground: oklch(0.24 0.03 30);
+  --sidebar-border: oklch(0.9 0.017 85);
+  --sidebar-ring: oklch(0.45 0.11 150);
+  --gradient-primary: linear-gradient(135deg, var(--primary), var(--primary-glow));
+  --shadow-card: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+  font-family: var(--font-clients-sans);
+}
+.theme-sales h1, .theme-sales h2, .theme-sales h3 {
+  font-family: var(--font-serif);
+}
+.theme-sales input:not([type="checkbox"]):not([type="radio"]),
+.theme-sales select,
+.theme-sales textarea {
+  border-color: var(--input);
+  font-family: var(--font-clients-sans);
+}
+.theme-sales input:not([type="checkbox"]):not([type="radio"]):focus,
+.theme-sales select:focus,
+.theme-sales textarea:focus {
+  outline: none;
+  border-color: var(--ring);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--ring) 20%, transparent);
+}
+
 @layer base {
   * {
     border-color: var(--color-border);
@@ -187,6 +251,9 @@
 }
 @utility bg-brand {
   background-image: var(--gradient-brand);
+}
+@utility bg-gradient-primary {
+  background-image: var(--gradient-primary);
 }
 @utility bg-forest-gradient {
   background-image: var(--gradient-forest);

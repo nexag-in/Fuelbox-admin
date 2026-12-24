@@ -1,0 +1,619 @@
+import React, { useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
+import { Ban, CalendarDays, CircleCheck, Clock, Search } from "lucide-react";
+import { PAYMENT_METHODS, rupee } from "@/lib/finance";
+import {
+  buildPlanDays,
+  computeEndDate,
+  daySummary,
+  ddmmyyyy,
+  todayISO,
+} from "@/lib/schedule";
+import {
+  recordBalancePayment,
+  upgradeOrRenewSubscription,
+  type TfbData,
+} from "@/lib/supabase-data";
+import { Badge, Button, Card, cn } from "@/components/ui";
+import { SalesPageHeader } from "./SalesShell";
+
+/**
+ * Exact visual clone of thefuelbox-clients/src/routes/tracking.tsx
+ * read-only over Unified TfbData.
+ */
+export function SalesTrackingView({
+  data,
+  onSelectClient,
+}: {
+  data: TfbData;
+  onSelectClient: (clientId: string) => void;
+}) {
+  const [q, setQ] = useState("");
+  const today = todayISO();
+  const ql = q.trim().toLowerCase();
+
+  const rows = useMemo(() => {
+    return data.clients
+      .filter(
+        (c) =>
+          c.status === "active" &&
+          (!ql ||
+            [c.code, c.name, c.phone].some((x) =>
+              x.toLowerCase().includes(ql)
+            ))
+      )
+      .flatMap((c) =>
+        data.subscriptions
+          .filter((s) => s.client_id === c.id && s.status === "active")
+          .map((s) => {
+            const logs = data.mealLogs.filter((l) => l.subscription_id === s.id);
+            const days = buildPlanDays(
+              s.start_date,
+              s.duration_days,
+              s.schedule,
+              s.meals.map((m) => m.meal),
+              logs
+            );
+            return { c, s, days };
+          })
+      );
+  }, [data.clients, data.subscriptions, data.mealLogs, ql]);
+
+  const counts = daySummary(rows.flatMap((r) => r.days));
+
+  return (
+    <div className="space-y-5">
+      <SalesPageHeader
+        eyebrow="Deliveries"
+        title="Tracking"
+        subtitle="Day-by-day delivery tracker for every running plan: delivered, skipped, rejected, and upcoming boxes."
+      />
+
+      <div className="relative">
+        <Search className="absolute top-3 left-3 size-4 text-muted-foreground" />
+        <input
+          placeholder="Search ID, name or mobile"
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          className="h-10 w-full rounded-md border border-input bg-card pr-3 pl-9 text-sm"
+        />
+      </div>
+
+      <dl
+        aria-label="Delivery day summary"
+        className="grid grid-cols-2 gap-3 sm:grid-cols-4"
+      >
+        {[
+          {
+            label: "Total days",
+            value: counts.total,
+            icon: CalendarDays,
+            color: "text-foreground",
+          },
+          {
+            label: "Total delivered",
+            value: counts.delivered,
+            icon: CircleCheck,
+            color: "text-day-done",
+          },
+          {
+            label: "Total skipped",
+            value: counts.skipped,
+            icon: Ban,
+            color: "text-foreground",
+          },
+          {
+            label: "Remaining days",
+            value: counts.remaining,
+            icon: Clock,
+            color: "text-primary",
+          },
+        ].map(({ label, value, icon: Icon, color }) => (
+          <div key={label} className="min-w-0 rounded-lg border bg-card p-4">
+            <dt className="flex items-start gap-1.5 text-xs text-muted-foreground">
+              <Icon className="size-3.5 shrink-0" />
+              {label}
+            </dt>
+            <dd className={`mt-1 text-2xl font-bold tabular-nums ${color}`}>
+              {value}
+            </dd>
+          </div>
+        ))}
+      </dl>
+
+      {rows.length === 0 && (
+        <p className="rounded-2xl border bg-card p-6 text-center text-sm text-muted-foreground">
+          No running plans.
+        </p>
+      )}
+
+      {rows.map(({ c, s, days }) => {
+        const sum = daySummary(days);
+        return (
+          <div key={s.id} className="rounded-2xl border bg-card p-4 shadow-sm">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <button
+                  type="button"
+                  onClick={() => onSelectClient(c.id)}
+                  className="cursor-pointer text-left font-semibold hover:underline"
+                >
+                  <span className="font-mono text-xs text-muted-foreground">
+                    {c.code}
+                  </span>{" "}
+                  {c.name}
+                </button>
+                <p className="text-xs capitalize text-muted-foreground">
+                  {s.type} · {s.meals.map((m) => m.meal).join(", ")} · ends{" "}
+                  {ddmmyyyy(s.end_date)}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="rounded-full bg-secondary px-2.5 py-0.5 font-medium">
+                  Delivered {sum.delivered}/{sum.total}
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => onSelectClient(c.id)}
+                >
+                  Manage Plan
+                </Button>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {days.map((d) => {
+                const allDel =
+                  d.meals.length > 0 &&
+                  d.meals.every((m) => m.status === "delivered");
+                const hasSkip = d.meals.some((m) => m.status === "skipped");
+                const hasRej = d.meals.some((m) => m.status === "rejected");
+                const cls = allDel
+                  ? "bg-day-done text-primary-foreground"
+                  : hasRej
+                    ? "bg-day-reject text-primary-foreground"
+                    : hasSkip
+                      ? "bg-day-skip text-foreground"
+                      : d.date === today
+                        ? "border-primary bg-day-upcoming text-foreground ring-1 ring-primary"
+                        : "bg-day-upcoming text-foreground";
+                return (
+                  <div
+                    key={d.date}
+                    title={`Day ${d.n} · ${ddmmyyyy(d.date)}`}
+                    className={`flex h-9 w-9 flex-col items-center justify-center rounded-lg border text-[11px] font-semibold ${cls}`}
+                  >
+                    <span>{d.n}</span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * Exact 2-column visual clone of thefuelbox-clients/src/routes/finance.balance.tsx
+ * wired to Unified's recordBalancePayment mutation.
+ */
+export function SalesBalancePaymentView({ data }: { data: TfbData }) {
+  const qc = useQueryClient();
+  const [q, setQ] = useState("");
+  const [selectedPayId, setSelectedPayId] = useState<string | null>(null);
+  const [amount, setAmount] = useState("");
+  const [paidOn, setPaidOn] = useState(todayISO());
+  const [method, setMethod] = useState<string>("UPI");
+  const [dueDate, setDueDate] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const list = useMemo(() => {
+    const s = q.trim().toLowerCase();
+    return data.payments
+      .filter((p) => p.status === "active" && p.balance_amount > 0)
+      .map((p) => ({
+        payment: p,
+        client: data.clients.find((c) => c.id === p.client_id),
+        sub: data.subscriptions.find((sb) => sb.id === p.subscription_id),
+      }))
+      .filter(
+        (x) =>
+          x.client &&
+          (!s ||
+            `${x.client.name} ${x.client.code} ${x.client.phone} ${x.payment.txn_id}`
+              .toLowerCase()
+              .includes(s))
+      );
+  }, [data.payments, data.clients, data.subscriptions, q]);
+
+  const selected = list.find((x) => x.payment.id === selectedPayId) ?? list[0];
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selected?.client || busy) return;
+    const num = Number(amount);
+    if (!num || num <= 0) {
+      toast.error("Enter a valid payment amount.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const priorAllocs = data.paymentAllocations.filter(
+        (a) => a.payment_id === selected.payment.id && a.active
+      );
+      await recordBalancePayment({
+        client: selected.client,
+        payment: selected.payment,
+        sub: selected.sub,
+        priorAllocs,
+        settings: data.settings,
+        amount: num,
+        paidOn,
+        method,
+        dueDate: dueDate || selected.payment.balance_due_date,
+      });
+      await qc.invalidateQueries({ queryKey: ["tfb-data"] });
+      toast.success(`Recorded balance payment of ${rupee(num)}`);
+      setAmount("");
+    } catch (err: any) {
+      toast.error(err.message || "Failed to record balance payment");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <SalesPageHeader
+        eyebrow="Finance"
+        title="Balance Payment"
+        subtitle="Select a client with pending balance to collect payment and automatically compute split allocations."
+      />
+
+      <div className="grid gap-6 lg:grid-cols-[340px_1fr]">
+        <Card className="rounded-2xl border bg-card p-4 shadow-sm">
+          <input
+            placeholder="Search client name, code or phone"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm"
+          />
+          <div className="mt-3 max-h-[60vh] space-y-2 overflow-y-auto">
+            {list.map((item) => (
+              <button
+                key={item.payment.id}
+                type="button"
+                onClick={() => {
+                  setSelectedPayId(item.payment.id);
+                  setAmount(String(item.payment.balance_amount));
+                }}
+                className={cn(
+                  "w-full cursor-pointer rounded-xl border p-3 text-left text-sm transition-colors hover:bg-secondary",
+                  selected?.payment.id === item.payment.id &&
+                    "border-primary bg-accent"
+                )}
+              >
+                <div className="flex justify-between gap-2">
+                  <span className="font-semibold">{item.client!.name}</span>
+                  <Badge variant="amber">
+                    Due {rupee(item.payment.balance_amount)}
+                  </Badge>
+                </div>
+                <div className="mt-1 text-xs text-muted-foreground">
+                  {item.client!.code} · {item.client!.phone} · {item.payment.txn_id}
+                </div>
+                <div className="mt-1 text-xs text-muted-foreground">
+                  Paid {rupee(item.payment.paid_amount)} /{" "}
+                  {rupee(item.payment.total_amount)}
+                </div>
+              </button>
+            ))}
+            {list.length === 0 && (
+              <p className="py-8 text-center text-sm text-muted-foreground">
+                No pending balance payments.
+              </p>
+            )}
+          </div>
+        </Card>
+
+        <div>
+          {selected?.client ? (
+            <Card className="rounded-2xl border bg-card p-6 shadow-sm">
+              <h3 className="font-serif text-xl font-bold">
+                Collect Balance · {selected.client.name} ({selected.client.code})
+              </h3>
+              <p className="mt-1 text-sm text-muted-foreground">
+                Remaining Balance: <strong>{rupee(selected.payment.balance_amount)}</strong>
+              </p>
+              <form onSubmit={submit} className="mt-5 grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-muted-foreground">
+                    Payment Amount (₹) *
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    max={selected.payment.balance_amount}
+                    step="0.01"
+                    value={amount}
+                    onChange={(e) => setAmount(e.target.value)}
+                    placeholder={String(selected.payment.balance_amount)}
+                    required
+                    className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-muted-foreground">
+                    Payment Method
+                  </label>
+                  <select
+                    value={method}
+                    onChange={(e) => setMethod(e.target.value)}
+                    className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm"
+                  >
+                    {PAYMENT_METHODS.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-muted-foreground">
+                    Paid On
+                  </label>
+                  <input
+                    type="date"
+                    value={paidOn}
+                    onChange={(e) => setPaidOn(e.target.value)}
+                    className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-muted-foreground">
+                    Next Due Date (if partial)
+                  </label>
+                  <input
+                    type="date"
+                    value={dueDate}
+                    onChange={(e) => setDueDate(e.target.value)}
+                    className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <Button type="submit" disabled={busy}>
+                    OK / Save Balance Payment
+                  </Button>
+                </div>
+              </form>
+            </Card>
+          ) : (
+            <Card className="rounded-2xl border bg-card p-6 text-center text-sm text-muted-foreground shadow-sm">
+              Select a client on the left to record a balance payment.
+            </Card>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Exact 2-column visual clone of thefuelbox-clients/src/routes/finance.conversion.tsx
+ * wired to Unified's upgradeOrRenewSubscription mutation.
+ */
+export function SalesConversionView({ data }: { data: TfbData }) {
+  const qc = useQueryClient();
+  const [q, setQ] = useState("");
+  const [selSubId, setSelSubId] = useState<string | null>(null);
+  const [durationDays, setDurationDays] = useState(26);
+  const [schedule, setSchedule] = useState<"mon_to_fri" | "mon_to_sat">(
+    "mon_to_sat"
+  );
+  const [startDate, setStartDate] = useState(todayISO());
+  const [totalAmount, setTotalAmount] = useState("");
+  const [paidAmount, setPaidAmount] = useState("");
+  const [method, setMethod] = useState<string>("UPI");
+  const [busy, setBusy] = useState(false);
+
+  const trials = useMemo(() => {
+    const s = q.trim().toLowerCase();
+    return data.subscriptions
+      .filter((sub) => sub.type === "trial" && sub.status === "active")
+      .map((sub) => ({
+        sub,
+        client: data.clients.find((c) => c.id === sub.client_id),
+      }))
+      .filter(
+        (x) =>
+          x.client &&
+          (!s ||
+            `${x.client.name} ${x.client.code} ${x.client.phone}`
+              .toLowerCase()
+              .includes(s))
+      );
+  }, [data.subscriptions, data.clients, q]);
+
+  const selected = trials.find((t) => t.sub.id === selSubId) ?? trials[0];
+
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selected?.client || busy) return;
+    const total = Number(totalAmount);
+    const paid = Number(paidAmount) || 0;
+    if (!total || total <= 0) {
+      toast.error("Enter a valid package total amount.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await upgradeOrRenewSubscription({
+        client: selected.client,
+        oldSub: selected.sub,
+        mode: "convert",
+        settings: data.settings,
+        meals: selected.sub.meals,
+        schedule,
+        durationDays,
+        startDate,
+        totalAmount: total,
+        paidAmount: paid,
+        method,
+        dueDate: null,
+      });
+      await qc.invalidateQueries({ queryKey: ["tfb-data"] });
+      toast.success(`Converted ${selected.client.name} to Package!`);
+      setTotalAmount("");
+      setPaidAmount("");
+    } catch (err: any) {
+      toast.error(err.message || "Failed to convert trial");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <SalesPageHeader
+        eyebrow="Finance"
+        title="Trial / Package Conversion"
+        subtitle="Active trial clients ready to convert to full packages."
+      />
+
+      <div className="grid gap-6 lg:grid-cols-[340px_1fr]">
+        <Card className="rounded-2xl border bg-card p-4 shadow-sm">
+          <input
+            placeholder="Search trial clients"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm"
+          />
+          <div className="mt-3 max-h-[60vh] space-y-2 overflow-y-auto">
+            {trials.map(({ sub, client }) => (
+              <button
+                key={sub.id}
+                type="button"
+                onClick={() => setSelSubId(sub.id)}
+                className={cn(
+                  "w-full cursor-pointer rounded-xl border p-3 text-left text-sm transition-colors hover:bg-secondary",
+                  selected?.sub.id === sub.id && "border-primary bg-accent"
+                )}
+              >
+                <div className="font-semibold">{client!.name}</div>
+                <div className="mt-1 text-xs text-muted-foreground">
+                  {client!.code} · {sub.duration_days}-day trial ·{" "}
+                  {sub.meals.map((m) => m.meal).join(" + ")} ·{" "}
+                  {ddmmyyyy(sub.start_date)}
+                </div>
+              </button>
+            ))}
+            {trials.length === 0 && (
+              <p className="py-8 text-center text-sm text-muted-foreground">
+                No active trial plans found.
+              </p>
+            )}
+          </div>
+        </Card>
+
+        <div>
+          {selected?.client ? (
+            <Card className="rounded-2xl border bg-card p-6 shadow-sm">
+              <h3 className="font-serif text-xl font-bold">
+                Convert {selected.client.name} to Package
+              </h3>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Meals: {selected.sub.meals.map((m) => m.meal).join(" + ")} · Ends{" "}
+                {ddmmyyyy(computeEndDate(startDate, durationDays, schedule))}
+              </p>
+              <form onSubmit={submit} className="mt-5 grid gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-muted-foreground">
+                    Package Days
+                  </label>
+                  <select
+                    value={durationDays}
+                    onChange={(e) => {
+                      const d = Number(e.target.value);
+                      setDurationDays(d);
+                      setSchedule(d === 22 ? "mon_to_fri" : "mon_to_sat");
+                    }}
+                    className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm"
+                  >
+                    <option value={22}>22 Days (Mon–Fri)</option>
+                    <option value={26}>26 Days (Mon–Sat)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-muted-foreground">
+                    Start Date
+                  </label>
+                  <input
+                    type="date"
+                    value={startDate}
+                    onChange={(e) => setStartDate(e.target.value)}
+                    className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-muted-foreground">
+                    Package Total (₹) *
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    step="0.01"
+                    value={totalAmount}
+                    onChange={(e) => setTotalAmount(e.target.value)}
+                    required
+                    className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-muted-foreground">
+                    Paid Now (₹)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={paidAmount}
+                    onChange={(e) => setPaidAmount(e.target.value)}
+                    className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold text-muted-foreground">
+                    Payment Method
+                  </label>
+                  <select
+                    value={method}
+                    onChange={(e) => setMethod(e.target.value)}
+                    className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm"
+                  >
+                    {PAYMENT_METHODS.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="flex items-end">
+                  <Button type="submit" disabled={busy}>
+                    OK / Convert to Package
+                  </Button>
+                </div>
+              </form>
+            </Card>
+          ) : (
+            <Card className="rounded-2xl border bg-card p-6 text-center text-sm text-muted-foreground shadow-sm">
+              Select an active trial client to convert to a package.
+            </Card>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
