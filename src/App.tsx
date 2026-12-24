@@ -3,7 +3,12 @@ import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "sonner";
 import type { TfbRole } from "./config/auth";
-import { useStaffSession, useTfbData, type StaffSession } from "./lib/supabase-data";
+import {
+  useReconcileUnifiedNegativeBalancesOnce,
+  useStaffSession,
+  useTfbData,
+  type StaffSession,
+} from "./lib/supabase-data";
 import { LoginPage } from "./pages/LoginPage";
 import { AdminDashboard } from "./pages/AdminDashboard";
 import { SalesDashboard } from "./pages/SalesDashboard";
@@ -36,6 +41,7 @@ function RoleRoute({
   }
 
   const { data, isLoading, error } = useTfbData(true);
+  useReconcileUnifiedNegativeBalancesOnce(data);
 
   if (isLoading) {
     return (

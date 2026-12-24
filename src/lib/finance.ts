@@ -1,6 +1,8 @@
 export type FinAccount = "food" | "product" | "delivery" | "profit";
 
 export const PROFIT_CATEGORIES = [
+  "Food Material",
+  "Product Material",
   "Salary",
   "Shop Rent",
   "₹5 Lakh EMI",
@@ -8,6 +10,18 @@ export const PROFIT_CATEGORIES = [
   "Canzo Development",
   "Other Expenses",
 ] as const;
+
+export function isProfitLinkedExpenseFor(
+  e: { account: FinAccount; category: string },
+  targetAccount: "food" | "product"
+): boolean {
+  return (
+    e.account === "profit" &&
+    (targetAccount === "food"
+      ? e.category === "Food Material"
+      : e.category === "Product Material")
+  );
+}
 
 export const FOOD_CATEGORIES = [
   "Chicken",

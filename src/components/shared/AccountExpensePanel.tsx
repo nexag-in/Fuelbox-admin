@@ -6,6 +6,7 @@ import { exportAccountWorkbook } from "@/lib/excel-export";
 import {
   DELIVERY_CATEGORIES,
   FOOD_CATEGORIES,
+  isProfitLinkedExpenseFor,
   PRODUCT_CATEGORIES,
   PROFIT_CATEGORIES,
   rupee,
@@ -14,6 +15,7 @@ import {
 import { ddmmyyyy, todayISO } from "@/lib/schedule";
 import {
   addExpense,
+  evaluateUnifiedFoodExpenseFunding,
   removeExpense,
   requestReserveUnlock,
   setFoodNoExpenseForDate,
@@ -45,6 +47,9 @@ export function AccountExpensePanel({
           : PROFIT_CATEGORIES;
 
   const [category, setCategory] = useState<string>(categories[0]);
+  const [materialSubCategory, setMaterialSubCategory] = useState<string>(
+    FOOD_CATEGORIES[0]
+  );
   const [party, setParty] = useState("");
   const [itemName, setItemName] = useState("");
   const [quantity, setQuantity] = useState<string>("");
@@ -60,9 +65,31 @@ export function AccountExpensePanel({
   const [removeId, setRemoveId] = useState<string | null>(null);
   const [removeReason, setRemoveReason] = useState("");
   const [editingExpense, setEditingExpense] = useState<ExpenseRecord | null>(null);
+  const [profitFallbackPrompt, setProfitFallbackPrompt] = useState<{
+    fromFood70: number;
+    fromProfit: number;
+    payload: {
+      category: string;
+      party: string;
+      itemName: string;
+      quantity: number | null;
+      unit: string;
+      amount: number;
+      expenseDate: string;
+      notes: string;
+    };
+  } | null>(null);
+
+  const isProfitFood = account === "profit" && category === "Food Material";
+  const isProfitProduct =
+    account === "profit" && category === "Product Material";
 
   const accountExpenses = data.expenses.filter(
-    (e) => e.account === account && e.status === "active"
+    (e) =>
+      e.status === "active" &&
+      (e.account === account ||
+        ((account === "food" || account === "product") &&
+          isProfitLinkedExpenseFor(e, account)))
   );
   const foodExpsForDate =
     account === "food"
@@ -95,6 +122,53 @@ export function AccountExpensePanel({
     }
   }
 
+  function handleCategoryChange(nextCat: string) {
+    setCategory(nextCat);
+    if (account === "profit" && nextCat === "Food Material") {
+      setMaterialSubCategory(FOOD_CATEGORIES[0]);
+      setUnit("kg");
+    } else if (account === "profit" && nextCat === "Product Material") {
+      setMaterialSubCategory(PRODUCT_CATEGORIES[0]);
+      setUnit("Nos");
+    }
+  }
+
+  async function confirmProfitFallback() {
+    if (!profitFallbackPrompt || busy) return;
+    setBusy(true);
+    try {
+      const p = profitFallbackPrompt.payload;
+      await addExpense({
+        data,
+        account: "food",
+        category: p.category,
+        party: p.party,
+        itemName: p.itemName,
+        quantity: p.quantity,
+        unit: p.unit,
+        amount: p.amount,
+        expenseDate: p.expenseDate,
+        notes: p.notes,
+        usesReserve: false,
+        allowProfitFallback: true,
+      });
+      await qc.invalidateQueries({ queryKey: ["tfb-data"] });
+      toast.success(
+        `Saved Food expense: ${rupee(profitFallbackPrompt.fromFood70)} from 70% Food + ${rupee(profitFallbackPrompt.fromProfit)} from 30% Profit.`
+      );
+      setProfitFallbackPrompt(null);
+      setParty("");
+      setItemName("");
+      setQuantity("");
+      setAmount("");
+      setNotes("");
+    } catch (err: any) {
+      toast.error(err.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleAddExpense(e: React.FormEvent) {
     e.preventDefault();
     const numAmt = Number(amount);
@@ -102,6 +176,52 @@ export function AccountExpensePanel({
       toast.error("Enter a valid positive amount.");
       return;
     }
+
+    const resolvedItemName =
+      itemName.trim() ||
+      (isProfitFood || isProfitProduct ? materialSubCategory : category);
+    const resolvedDescription =
+      isProfitFood || isProfitProduct ? materialSubCategory : "";
+
+    if (account === "product") {
+      if (numAmt > Math.max(0, data.accountSummaries.product.balance) + 0.01) {
+        toast.error("Insufficient balance. Cannot add this expense.");
+        return;
+      }
+    } else if (account === "profit") {
+      if (numAmt > Math.max(0, data.accountSummaries.profit.balance) + 0.01) {
+        toast.error("Insufficient balance. Cannot add this expense.");
+        return;
+      }
+    } else if (account === "food" && !usesReserve) {
+      const plan = evaluateUnifiedFoodExpenseFunding({
+        amount: numAmt,
+        foodOpenBalance: data.accountSummaries.foodOpen.balance,
+        profitBalance: data.accountSummaries.profit.balance,
+      });
+      if (plan.kind === "blocked") {
+        toast.error(plan.message);
+        return;
+      }
+      if (plan.kind === "needs_profit_confirm") {
+        setProfitFallbackPrompt({
+          fromFood70: plan.fromFood70,
+          fromProfit: plan.fromProfit,
+          payload: {
+            category,
+            party,
+            itemName: resolvedItemName,
+            quantity: quantity ? Number(quantity) : null,
+            unit: quantity ? unit : "",
+            amount: numAmt,
+            expenseDate,
+            notes,
+          },
+        });
+        return;
+      }
+    }
+
     setBusy(true);
     try {
       await addExpense({
@@ -109,7 +229,8 @@ export function AccountExpensePanel({
         account,
         category,
         party,
-        itemName: itemName || category,
+        itemName: resolvedItemName,
+        description: resolvedDescription,
         quantity: quantity ? Number(quantity) : null,
         unit: quantity ? unit : "",
         amount: numAmt,
@@ -125,6 +246,23 @@ export function AccountExpensePanel({
       setAmount("");
       setNotes("");
     } catch (err: any) {
+      if (err.code === "FOOD_70_EXCEEDED") {
+        setProfitFallbackPrompt({
+          fromFood70: Number(err.fromFood70 ?? 0),
+          fromProfit: Number(err.fromProfit ?? numAmt),
+          payload: {
+            category,
+            party,
+            itemName: resolvedItemName,
+            quantity: quantity ? Number(quantity) : null,
+            unit: quantity ? unit : "",
+            amount: numAmt,
+            expenseDate,
+            notes,
+          },
+        });
+        return;
+      }
       if (err.code === "OPEN_BUDGET_EXCEEDED") {
         setUnlockAmount(
           String(
@@ -270,7 +408,7 @@ export function AccountExpensePanel({
               </label>
               <select
                 value={category}
-                onChange={(e) => setCategory(e.target.value)}
+                onChange={(e) => handleCategoryChange(e.target.value)}
                 className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm"
               >
                 {categories.map((c) => (
@@ -280,6 +418,25 @@ export function AccountExpensePanel({
                 ))}
               </select>
             </div>
+
+            {(isProfitFood || isProfitProduct) && (
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground">
+                  {isProfitFood ? "Food Material Category" : "Product Material Category"}
+                </label>
+                <select
+                  value={materialSubCategory}
+                  onChange={(e) => setMaterialSubCategory(e.target.value)}
+                  className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm"
+                >
+                  {(isProfitFood ? FOOD_CATEGORIES : PRODUCT_CATEGORIES).map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-2.5">
               <div>
@@ -430,6 +587,13 @@ export function AccountExpensePanel({
                         <div className="font-semibold">
                           {e.category}
                           {e.item_name ? ` · ${e.item_name}` : ""}
+                          {account !== "profit" &&
+                            (account === "food" || account === "product") &&
+                            isProfitLinkedExpenseFor(e, account) && (
+                              <span className="ml-1.5 rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-800">
+                                Paid from Profit
+                              </span>
+                            )}
                         </div>
                         <div className="text-muted-foreground">
                           {e.party || "—"}{" "}
@@ -554,10 +718,66 @@ export function AccountExpensePanel({
         <EditExpenseModal
           data={data}
           expense={editingExpense}
-          categories={categories}
+          categories={
+            editingExpense.account === "food"
+              ? FOOD_CATEGORIES
+              : editingExpense.account === "product"
+                ? PRODUCT_CATEGORIES
+                : editingExpense.account === "delivery"
+                  ? DELIVERY_CATEGORIES
+                  : PROFIT_CATEGORIES
+          }
           onClose={() => setEditingExpense(null)}
         />
       )}
+
+      <Modal
+        open={Boolean(profitFallbackPrompt)}
+        onClose={() => {
+          setProfitFallbackPrompt(null);
+          toast.error("Insufficient amount to add this expense.");
+        }}
+        title="Use 30% Profit Balance?"
+        subtitle="Insufficient balance in 70%. Do you want to use 30% (Profit) balance?"
+      >
+        {profitFallbackPrompt && (
+          <div className="space-y-4 text-sm">
+            <div className="rounded-xl border bg-muted/40 p-3 space-y-1 text-xs">
+              <div className="flex justify-between">
+                <span>70% Food Material used</span>
+                <span className="font-semibold">
+                  {rupee(profitFallbackPrompt.fromFood70)}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>30% Profit balance needed</span>
+                <span className="font-semibold text-primary">
+                  {rupee(profitFallbackPrompt.fromProfit)}
+                </span>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setProfitFallbackPrompt(null);
+                  toast.error("Insufficient amount to add this expense.");
+                }}
+              >
+                No / Cancel
+              </Button>
+              <Button
+                type="button"
+                disabled={busy}
+                onClick={confirmProfitFallback}
+              >
+                Yes, Use 30% Profit
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

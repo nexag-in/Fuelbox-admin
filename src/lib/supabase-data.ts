@@ -1385,6 +1385,127 @@ export async function unmarkMealStatus(params: {
   await logAudit(client.id, client.code, "Operations", "Meal Mark Undone", "meal_log", sub.id, `${logDate} · ${mealType}`);
 }
 
+export type UnifiedFoodFundingDecision =
+  | { kind: "direct_food" }
+  | { kind: "needs_profit_confirm"; fromFood70: number; fromProfit: number }
+  | { kind: "blocked"; message: string };
+
+export function evaluateUnifiedFoodExpenseFunding(params: {
+  amount: number;
+  foodOpenBalance: number;
+  profitBalance: number;
+}): UnifiedFoodFundingDecision {
+  const amt = round2(params.amount);
+  const avail70 = Math.max(0, round2(params.foodOpenBalance));
+  const availProfit = Math.max(0, round2(params.profitBalance));
+
+  if (amt <= 0) {
+    return { kind: "blocked", message: "Amount must be greater than 0." };
+  }
+  if (amt <= avail70 + 0.01) {
+    return { kind: "direct_food" };
+  }
+  const shortfall = round2(amt - avail70);
+  if (availProfit + 0.01 < shortfall) {
+    return { kind: "blocked", message: "Insufficient amount to add this expense." };
+  }
+  return {
+    kind: "needs_profit_confirm",
+    fromFood70: avail70,
+    fromProfit: shortfall,
+  };
+}
+
+export async function reconcileUnifiedNegativeBalancesOnce(
+  data: TfbData
+): Promise<boolean> {
+  let changed = false;
+  const { foodOpen, product } = data.accountSummaries;
+
+  if (
+    foodOpen.balance < -0.001 &&
+    !data.expenses.some((e) => e.notes?.includes("[AUTO_NEG_FOOD_FIX]"))
+  ) {
+    const deficit = round2(-foodOpen.balance);
+    await supabase.from("opening_balances").upsert({
+      account: "food_open",
+      amount: round2(Number(data.openingBalances.food_open ?? 0) + deficit),
+      updated_at: new Date().toISOString(),
+    });
+    const { error: pErr } = await supabase.from("account_expenses").insert({
+      account: "profit",
+      category: "Food Material",
+      party: "",
+      item_name: "Negative Food Balance Settlement",
+      description: "One-time settlement of negative Food Material balance",
+      quantity: null,
+      unit: "",
+      amount: deficit,
+      expense_date: todayISO(),
+      notes: "[AUTO_NEG_FOOD_FIX] One-time settlement from 30% Profit so Food Material starts at ₹0",
+      uses_reserve: false,
+      status: "active",
+    });
+    if (pErr) throw pErr;
+    await logAudit(
+      null,
+      null,
+      "System",
+      "Settled negative Food balance from 30% Profit",
+      "negative_balance_reconcile",
+      "food_open",
+      `Reset ₹-${deficit} to ₹0 and deducted ₹${deficit} from Profit`
+    );
+    changed = true;
+  }
+
+  if (product.balance < -0.001) {
+    const prodDeficit = round2(-product.balance);
+    await supabase.from("opening_balances").upsert({
+      account: "product",
+      amount: round2(Number(data.openingBalances.product ?? 0) + prodDeficit),
+      updated_at: new Date().toISOString(),
+    });
+    await logAudit(
+      null,
+      null,
+      "System",
+      "Reset negative Product Material balance to ₹0",
+      "negative_balance_reconcile",
+      "product",
+      `Reset ₹-${prodDeficit} to ₹0`
+    );
+    changed = true;
+  }
+
+  return changed;
+}
+
+export function useReconcileUnifiedNegativeBalancesOnce(data?: TfbData) {
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!data || busy || !isSupabaseConfigured) return;
+    const { foodOpen, product } = data.accountSummaries;
+    const needsFoodFix =
+      foodOpen.balance < -0.001 &&
+      !data.expenses.some((e) => e.notes?.includes("[AUTO_NEG_FOOD_FIX]"));
+    const needsProdFix = product.balance < -0.001;
+    if (!needsFoodFix && !needsProdFix) return;
+
+    setBusy(true);
+    reconcileUnifiedNegativeBalancesOnce(data)
+      .then((changed) => {
+        if (changed) qc.invalidateQueries({ queryKey: ["tfb-data"] });
+      })
+      .catch(() => {
+        // retry on next load if transient
+      })
+      .finally(() => setBusy(false));
+  }, [data, busy, qc]);
+}
+
 export async function addExpense(params: {
   data: TfbData;
   account: FinAccount;
@@ -1398,22 +1519,111 @@ export async function addExpense(params: {
   expenseDate: string;
   notes: string;
   usesReserve: boolean;
+  allowProfitFallback?: boolean;
 }) {
   if (params.amount <= 0) throw new Error("Amount must be greater than 0.");
 
-  if (params.account === "food") {
-    const { foodOpen, foodReserve } = params.data.accountSummaries;
-    if (!params.usesReserve && params.amount > foodOpen.balance + 0.01) {
-      const err = new Error(
-        `Amount ₹${params.amount} exceeds ${params.data.settings.foodOpenPct}% Open Food Budget (Available: ₹${foodOpen.balance}). Submit a ${params.data.settings.foodReservePct}% Reserve unlock request to Admin/Sales.`
-      ) as Error & { code?: string };
-      err.code = "OPEN_BUDGET_EXCEEDED";
-      throw err;
+  if (params.account === "product" || params.account === "profit") {
+    const avail = Math.max(
+      0,
+      params.account === "product"
+        ? params.data.accountSummaries.product.balance
+        : params.data.accountSummaries.profit.balance
+    );
+    if (params.amount > avail + 0.01) {
+      throw new Error("Insufficient balance. Cannot add this expense.");
     }
-    if (params.usesReserve && params.amount > foodReserve.unlockedAvailable + 0.01) {
-      throw new Error(
-        `Only ₹${foodReserve.unlockedAvailable} has been unlocked from the ${params.data.settings.foodReservePct}% Reserve.`
-      );
+  }
+
+  if (params.account === "food") {
+    const { foodOpen, foodReserve, profit } = params.data.accountSummaries;
+    if (params.usesReserve) {
+      if (params.amount > Math.max(0, foodReserve.unlockedAvailable) + 0.01) {
+        throw new Error(
+          `Only ₹${foodReserve.unlockedAvailable} has been unlocked from the ${params.data.settings.foodReservePct}% Reserve.`
+        );
+      }
+    } else {
+      const plan = evaluateUnifiedFoodExpenseFunding({
+        amount: params.amount,
+        foodOpenBalance: foodOpen.balance,
+        profitBalance: profit.balance,
+      });
+
+      if (plan.kind === "blocked") {
+        throw new Error(plan.message);
+      }
+
+      if (plan.kind === "needs_profit_confirm") {
+        if (!params.allowProfitFallback) {
+          const err = new Error(
+            "Insufficient balance in 70%. Do you want to use 30% (Profit) balance?"
+          ) as Error & {
+            code?: string;
+            fromFood70?: number;
+            fromProfit?: number;
+          };
+          err.code = "FOOD_70_EXCEEDED";
+          err.fromFood70 = plan.fromFood70;
+          err.fromProfit = plan.fromProfit;
+          throw err;
+        }
+
+        const noteTag = `[70% Food: ${plan.fromFood70}, 30% Profit: ${plan.fromProfit}]`;
+        const mergedNotes = [params.notes, noteTag].filter(Boolean).join(" · ");
+
+        if (plan.fromFood70 > 0) {
+          const { error: fErr } = await supabase.from("account_expenses").insert({
+            account: "food",
+            category: params.category,
+            party: params.party,
+            item_name: params.itemName,
+            description: params.description || "",
+            quantity: params.quantity,
+            unit: params.unit,
+            amount: plan.fromFood70,
+            expense_date: params.expenseDate,
+            notes: mergedNotes,
+            uses_reserve: false,
+            status: "active",
+          });
+          if (fErr) throw fErr;
+        }
+
+        const foodDesc = [params.category, params.itemName, params.description]
+          .filter(Boolean)
+          .join(" · ");
+        const { data: pRow, error: pErr } = await supabase
+          .from("account_expenses")
+          .insert({
+            account: "profit",
+            category: "Food Material",
+            party: params.party,
+            item_name: foodDesc || "Food Material",
+            description: params.description || params.category,
+            quantity: params.quantity,
+            unit: params.unit,
+            amount: plan.fromProfit,
+            expense_date: params.expenseDate,
+            notes: mergedNotes,
+            uses_reserve: false,
+            status: "active",
+          })
+          .select()
+          .single();
+        if (pErr) throw pErr;
+
+        await logAudit(
+          null,
+          null,
+          "Operations",
+          "Added food expense with 30% Profit fallback",
+          "expense",
+          pRow.id,
+          `${pRow.txn_id} · Food 70%: ₹${plan.fromFood70} · 30% Profit: ₹${plan.fromProfit}`
+        );
+        return pRow;
+      }
     }
   }
 
@@ -1472,6 +1682,17 @@ export async function updateExpense(params: {
   usesReserve: boolean;
 }) {
   const { expense } = params;
+  if (expense.account === "product" || expense.account === "profit") {
+    const avail = Math.max(
+      0,
+      expense.account === "product"
+        ? params.data.accountSummaries.product.balance
+        : params.data.accountSummaries.profit.balance
+    );
+    if (params.amount > round2(avail + expense.amount) + 0.01) {
+      throw new Error("Insufficient balance. Cannot add this expense.");
+    }
+  }
   if (expense.account === "food") {
     const { foodOpen, foodReserve } = params.data.accountSummaries;
     const prevOpen = !expense.uses_reserve ? expense.amount : 0;

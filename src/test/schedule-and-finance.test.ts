@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { calculatePaymentSplit, resolvePaymentSplit } from "../lib/finance";
+import {
+  calculatePaymentSplit,
+  isProfitLinkedExpenseFor,
+  PROFIT_CATEGORIES,
+  resolvePaymentSplit,
+} from "../lib/finance";
 import {
   encodePaymentEntryNotes,
+  evaluateUnifiedFoodExpenseFunding,
   getPaymentEntryEditSnapshot,
   parsePaymentEntryNotes,
 } from "../lib/supabase-data";
@@ -174,5 +180,60 @@ describe("Schedule Carry-Forward & 70/30 Financial Split", () => {
       },
     ]);
     expect(reverted).toBeNull();
+  });
+
+  it("enforces Food 70/30 Profit fallback and Profit Food/Product sub-categories", () => {
+    expect([...PROFIT_CATEGORIES]).toContain("Food Material");
+    expect([...PROFIT_CATEGORIES]).toContain("Product Material");
+
+    expect(
+      isProfitLinkedExpenseFor(
+        { account: "profit", category: "Food Material" },
+        "food"
+      )
+    ).toBe(true);
+    expect(
+      isProfitLinkedExpenseFor(
+        { account: "profit", category: "Food Material" },
+        "product"
+      )
+    ).toBe(false);
+    expect(
+      isProfitLinkedExpenseFor(
+        { account: "profit", category: "Product Material" },
+        "product"
+      )
+    ).toBe(true);
+
+    expect(
+      evaluateUnifiedFoodExpenseFunding({
+        amount: 250,
+        foodOpenBalance: 600,
+        profitBalance: 1000,
+      })
+    ).toEqual({ kind: "direct_food" });
+
+    expect(
+      evaluateUnifiedFoodExpenseFunding({
+        amount: 900,
+        foodOpenBalance: 400,
+        profitBalance: 1000,
+      })
+    ).toEqual({
+      kind: "needs_profit_confirm",
+      fromFood70: 400,
+      fromProfit: 500,
+    });
+
+    expect(
+      evaluateUnifiedFoodExpenseFunding({
+        amount: 900,
+        foodOpenBalance: 400,
+        profitBalance: 300,
+      })
+    ).toEqual({
+      kind: "blocked",
+      message: "Insufficient amount to add this expense.",
+    });
   });
 });

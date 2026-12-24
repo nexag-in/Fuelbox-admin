@@ -1,4 +1,4 @@
-import { rupee } from "./finance";
+import { isProfitLinkedExpenseFor, rupee } from "./finance";
 import type { MealType } from "./master-menu";
 import { addDays, buildPlanDays, ddmmyyyy, type MealName } from "./schedule";
 import type {
@@ -124,9 +124,15 @@ export function computeEodSummary(data: TfbData, date: string): EodSummaryResult
   const activeExpensesToday = data.expenses.filter(
     (e) => e.status === "active" && e.expense_date === date
   );
-  const foodExps = activeExpensesToday.filter((e) => e.account === "food");
+  const foodExps = activeExpensesToday.filter(
+    (e) =>
+      e.account === "food" || isProfitLinkedExpenseFor(e, "food")
+  );
   const delExps = activeExpensesToday.filter((e) => e.account === "delivery");
-  const prodExps = activeExpensesToday.filter((e) => e.account === "product");
+  const prodExps = activeExpensesToday.filter(
+    (e) =>
+      e.account === "product" || isProfitLinkedExpenseFor(e, "product")
+  );
 
   const checklist = data.dailyChecklists.find((c) => c.date === date);
   const foodNoExpenseMarked = Boolean(checklist?.food_no_expense);
