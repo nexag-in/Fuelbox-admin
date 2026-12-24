@@ -1,9 +1,12 @@
 import React, { useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import {
   Ban,
   Box,
   CalendarDays,
   CalendarIcon,
+  CheckCircle2,
   CircleCheck,
   Clock,
   Coffee,
@@ -14,6 +17,7 @@ import {
   Sun,
   UserPlus,
   Users,
+  XCircle,
 } from "lucide-react";
 import { exportClientsWorkbook } from "@/lib/excel-export";
 import { rupee } from "@/lib/finance";
@@ -26,7 +30,10 @@ import {
   todayISO,
   type PlanDay,
 } from "@/lib/schedule";
-import type { TfbData } from "@/lib/supabase-data";
+import {
+  adminResolveSkipRequest,
+  type TfbData,
+} from "@/lib/supabase-data";
 import { SalesPageHeader } from "./SalesShell";
 
 type Mode = "day" | "month" | "range";
@@ -164,12 +171,35 @@ export function SalesOverviewDashboard({
   onSelectClient: (clientId: string) => void;
   onNewClient: () => void;
 }) {
+  const qc = useQueryClient();
+  const [busySkip, setBusySkip] = useState(false);
   const today = todayISO();
   const [mode, setMode] = useState<Mode>("day");
   const [from, setFrom] = useState(today);
   const [to, setTo] = useState(today);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [search, setSearch] = useState("");
+
+  const pendingClientSkips = (data.skipRequests ?? []).filter(
+    (r) => r.status === "pending_admin"
+  );
+
+  async function resolveClientSkip(requestId: string, approve: boolean) {
+    setBusySkip(true);
+    try {
+      await adminResolveSkipRequest({ requestId, approve });
+      await qc.invalidateQueries({ queryKey: ["tfb-data"] });
+      toast.success(
+        approve
+          ? "Skip approved & confirmed (+1 working day)!"
+          : "Skip request rejected."
+      );
+    } catch (e: any) {
+      toast.error(e.message || "Failed to update skip request");
+    } finally {
+      setBusySkip(false);
+    }
+  }
 
   const m = useMemo(
     () => computeSalesOverview(data, from, to),
@@ -459,6 +489,65 @@ export function SalesOverviewDashboard({
           v={rupee(m.pkgReceived)}
         />
       </div>
+
+      {/* Pending Client Website Skip Requests */}
+      {pendingClientSkips.length > 0 && (
+        <div className="rounded-2xl border border-warning/60 bg-warning/15 p-4 shadow-sm">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-serif text-lg font-bold text-foreground">
+                Client Skip Requests Pending Approval ({pendingClientSkips.length})
+              </h2>
+              <p className="text-xs text-muted-foreground">
+                Requests sent by active clients from the Clients Website. Approve to skip and carry forward +1 day.
+              </p>
+            </div>
+          </div>
+          <div className="space-y-2">
+            {pendingClientSkips.map((sr) => {
+              const client = data.clients.find((c) => c.id === sr.client_id);
+              return (
+                <div
+                  key={sr.id}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card px-4 py-3 text-xs"
+                >
+                  <div>
+                    <div className="font-bold text-foreground">
+                      {client?.name ?? "Client"} ({client?.code ?? ""}) ·{" "}
+                      {ddmmyyyy(sr.skip_date)}
+                    </div>
+                    <div className="text-muted-foreground">
+                      Meals:{" "}
+                      {sr.meals
+                        .map((m) => m.charAt(0).toUpperCase() + m.slice(1))
+                        .join(", ")}
+                      {sr.reason ? ` · "${sr.reason}"` : ""}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busySkip}
+                      onClick={() => resolveClientSkip(sr.id, true)}
+                      className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="size-3.5" /> Allow / Approve
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busySkip}
+                      onClick={() => resolveClientSkip(sr.id, false)}
+                      className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg bg-destructive px-3 text-xs font-semibold text-destructive-foreground hover:opacity-90 disabled:opacity-50"
+                    >
+                      <XCircle className="size-3.5" /> Reject
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Clients Quick Table matching thefuelbox-clients/src/components/ClientTable.tsx */}
       <div className="rounded-2xl border bg-card shadow-sm">

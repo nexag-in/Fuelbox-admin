@@ -47,6 +47,7 @@ import {
 } from "@/lib/master-menu";
 import { ddmmyyyy } from "@/lib/schedule";
 import {
+  adminResolveSkipRequest,
   resetMasterMenuMealOverride,
   reviewReserveUnlock,
   saveAllocationSettingsAndBalances,
@@ -235,8 +236,97 @@ function AdminOverview({ data }: { data: TfbData }) {
         />
       </div>
 
+      <AdminClientSkipRequests data={data} />
+
       <AdminApprovals data={data} />
     </div>
+  );
+}
+
+function AdminClientSkipRequests({ data }: { data: TfbData }) {
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  const pending = (data.skipRequests ?? []).filter(
+    (r) => r.status === "pending_admin"
+  );
+
+  async function resolve(requestId: string, approve: boolean) {
+    setBusy(true);
+    try {
+      await adminResolveSkipRequest({ requestId, approve });
+      await qc.invalidateQueries({ queryKey: ["tfb-data"] });
+      toast.success(
+        approve
+          ? "Skip approved & confirmed (+1 working day extended)!"
+          : "Client skip request rejected."
+      );
+    } catch (e: any) {
+      toast.error(e.message || "Failed to update skip request");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Card className="overflow-hidden shadow-card">
+      <div className="flex items-center justify-between border-b bg-muted/50 px-4 py-3">
+        <h3 className="text-sm font-bold">
+          Client Website Skip Requests Waiting for Admin Approval ({pending.length})
+        </h3>
+        {pending.length > 0 && <Badge variant="amber">{pending.length} Pending</Badge>}
+      </div>
+      <div className="divide-y">
+        {pending.length === 0 ? (
+          <div className="p-5 text-center text-sm text-muted-foreground">
+            No pending client skip requests.
+          </div>
+        ) : (
+          pending.map((sr) => {
+            const client = data.clients.find((c) => c.id === sr.client_id);
+            return (
+              <div
+                key={sr.id}
+                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-sm"
+              >
+                <div>
+                  <div className="font-bold">
+                    {client?.name ?? "Client"}{" "}
+                    <span className="font-mono text-xs text-muted-foreground">
+                      ({client?.code ?? ""})
+                    </span>{" "}
+                    · {ddmmyyyy(sr.skip_date)}
+                  </div>
+                  <div className="text-xs text-muted-foreground">
+                    Meals:{" "}
+                    {sr.meals
+                      .map((m) => m.charAt(0).toUpperCase() + m.slice(1))
+                      .join(", ")}
+                    {sr.reason ? ` · "${sr.reason}"` : ""}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    disabled={busy}
+                    onClick={() => resolve(sr.id, true)}
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" /> Allow / Approve
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    disabled={busy}
+                    onClick={() => resolve(sr.id, false)}
+                  >
+                    <XCircle className="h-3.5 w-3.5" /> Reject
+                  </Button>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </Card>
   );
 }
 

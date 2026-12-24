@@ -10,6 +10,7 @@ import {
   Download,
   Edit3,
   History,
+  KeyRound,
   Plus,
   RotateCcw,
   Search,
@@ -18,6 +19,7 @@ import {
   UserCheck,
   UserX,
   UtensilsCrossed,
+  XCircle,
 } from "lucide-react";
 import {
   calculatePaymentSplit,
@@ -58,6 +60,9 @@ import {
   type Schedule,
 } from "@/lib/schedule";
 import {
+  adminInitiateSkipRequest,
+  adminResolveSkipRequest,
+  adminSetClientPortalPassword,
   deleteClientPermanently,
   editPaymentEntry,
   encodePaymentEntryNotes,
@@ -459,6 +464,8 @@ export function ClientProfileView({
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [selectedDay, setSelectedDay] = useState<PlanDay | null>(null);
+  const [portalPw, setPortalPw] = useState("");
+  const [showPwBox, setShowPwBox] = useState(false);
 
   const subs = data.subscriptions.filter((s) => s.client_id === client.id);
   const activeSub = subs.find((s) => s.status === "active") ?? subs[0];
@@ -508,6 +515,76 @@ export function ClientProfileView({
   }, [days]);
 
   const clientAudit = data.auditLogs.filter((a) => a.client_id === client.id);
+  const clientSkipReqs = (data.skipRequests ?? []).filter(
+    (r) =>
+      r.client_id === client.id &&
+      (!activeSub || r.subscription_id === activeSub.id)
+  );
+
+  async function handleSavePortalPassword(e: React.FormEvent) {
+    e.preventDefault();
+    if (portalPw.trim().length < 4) {
+      toast.error("Password must be at least 4 characters.");
+      return;
+    }
+    setBusy(true);
+    try {
+      await adminSetClientPortalPassword({
+        clientId: client.id,
+        password: portalPw.trim(),
+      });
+      await qc.invalidateQueries({ queryKey: ["tfb-data"] });
+      toast.success(`Portal password updated for ${client.code}.`);
+      setPortalPw("");
+      setShowPwBox(false);
+    } catch (err: any) {
+      toast.error(err.message || "Failed to save password (run SQL migration 0002)");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleResolveSkipReq(requestId: string, approve: boolean) {
+    setBusy(true);
+    try {
+      await adminResolveSkipRequest({ requestId, approve });
+      await qc.invalidateQueries({ queryKey: ["tfb-data"] });
+      toast.success(
+        approve
+          ? "Skip approved & confirmed (+1 working day carried forward)!"
+          : "Skip request declined."
+      );
+      setSelectedDay(null);
+    } catch (err: any) {
+      toast.error(err.message || "Failed to resolve skip request");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleAdminInitiateSkip(date: string, mealType: MealType) {
+    if (!activeSub) return;
+    setBusy(true);
+    try {
+      const res = await adminInitiateSkipRequest({
+        clientId: client.id,
+        subscriptionId: activeSub.id,
+        skipDate: date,
+        meals: [mealType],
+      });
+      await qc.invalidateQueries({ queryKey: ["tfb-data"] });
+      toast.success(
+        res.status === "confirmed"
+          ? "Mutually verified — Skip Confirmed (+1d)!"
+          : "Skip sent to client for confirmation (Pending Client Confirm)."
+      );
+      setSelectedDay(null);
+    } catch (err: any) {
+      toast.error(err.message || "Failed to initiate skip request");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function handleStatusToggle() {
     const next = client.status === "active" ? "inactive" : "active";
@@ -720,6 +797,113 @@ export function ClientProfileView({
         )}
       </Card>
 
+      {/* Client Website Portal Credentials + Two-Way Mutual Skip Requests */}
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card className="p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-2">
+                <KeyRound className="h-4 w-4 text-primary" />
+                <h3 className="text-sm font-bold">Client Website Login</h3>
+              </div>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                Username: <strong className="font-mono text-foreground">{client.code}</strong>{" "}
+                ·{" "}
+                {client.portal_password_updated_at
+                  ? `Password set (${ddmmyyyy(client.portal_password_updated_at.slice(0, 10))})`
+                  : "No password set yet"}
+              </p>
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={client.status !== "active"}
+              onClick={() => setShowPwBox((v) => !v)}
+            >
+              {client.portal_password_updated_at ? "Change Password" : "Set Password"}
+            </Button>
+          </div>
+          {showPwBox && (
+            <form onSubmit={handleSavePortalPassword} className="mt-3 flex gap-2 border-t pt-3">
+              <input
+                type="text"
+                value={portalPw}
+                onChange={(e) => setPortalPw(e.target.value)}
+                placeholder="Enter new client password (min 4 chars)"
+                className="h-9 flex-1 rounded-xl border bg-card px-3 text-sm"
+                required
+              />
+              <Button type="submit" size="sm" disabled={busy}>
+                Save Password
+              </Button>
+            </form>
+          )}
+        </Card>
+
+        <Card className="p-4">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-bold">
+              Two-Way Skip Approvals ({clientSkipReqs.length})
+            </h3>
+            {clientSkipReqs.some((r) => r.status === "pending_admin") && (
+              <Badge variant="amber">Action Required</Badge>
+            )}
+          </div>
+          {clientSkipReqs.length === 0 ? (
+            <p className="mt-2 text-xs text-muted-foreground">
+              No mutual skip requests yet. Click any day below to initiate a skip for client confirmation.
+            </p>
+          ) : (
+            <div className="mt-2.5 max-h-44 space-y-2 overflow-y-auto pr-1 text-xs">
+              {clientSkipReqs.map((sr) => (
+                <div
+                  key={sr.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2"
+                >
+                  <div>
+                    <div className="font-semibold">
+                      {ddmmyyyy(sr.skip_date)} ·{" "}
+                      {sr.meals.map((m) => m.charAt(0).toUpperCase() + m.slice(1)).join(", ")}
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">
+                      {sr.initiated_by === "client" ? "Requested by Client" : "Initiated by Admin"}
+                      {sr.reason ? ` · "${sr.reason}"` : ""}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {sr.status === "pending_admin" ? (
+                      <>
+                        <Button
+                          size="sm"
+                          disabled={busy}
+                          onClick={() => handleResolveSkipReq(sr.id, true)}
+                        >
+                          <Check className="h-3 w-3" /> Allow / Approve
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          disabled={busy}
+                          onClick={() => handleResolveSkipReq(sr.id, false)}
+                        >
+                          <XCircle className="h-3 w-3" /> Reject
+                        </Button>
+                      </>
+                    ) : sr.status === "pending_client" ? (
+                      <Badge variant="amber">Waiting for Client Confirm</Badge>
+                    ) : sr.status === "confirmed" ? (
+                      <Badge variant="green">Skip Confirmed</Badge>
+                    ) : (
+                      <Badge variant="red">Declined</Badge>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Card>
+      </div>
+
       {/* Exact reference PlanTracker 26-Box Grid */}
       {activeSub && (
         <Card className="p-5">
@@ -884,10 +1068,20 @@ export function ClientProfileView({
                         variant="secondary"
                         disabled={busy}
                         onClick={() =>
+                          handleAdminInitiateSkip(selectedDay.date, m.mealType)
+                        }
+                      >
+                        Request Skip (Client Confirm)
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() =>
                           handleMealAction(selectedDay.date, m.mealType, "skipped")
                         }
                       >
-                        Skip (+1d)
+                        Skip Now (Admin Override)
                       </Button>
                       <Button
                         size="sm"
@@ -1292,6 +1486,9 @@ function EditClientPlanAndPaymentModal({
     client.activity || ACTIVITY_OPTIONS[2].value
   );
   const [goal, setGoal] = useState(client.goal);
+  const [dietPreference, setDietPreference] = useState(
+    client.diet_preference || "Non-Veg"
+  );
   const [leadSource, setLeadSource] = useState(client.lead_source);
   const [leadSourceDetail, setLeadSourceDetail] = useState(
     client.lead_source_detail || ""
@@ -1420,6 +1617,7 @@ function EditClientPlanAndPaymentModal({
         weightKg,
         activity,
         goal,
+        dietPreference,
         leadSource,
         leadSourceDetail: leadSourceDetail.trim(),
         notes: notes.trim(),
@@ -1529,7 +1727,7 @@ function EditClientPlanAndPaymentModal({
           </div>
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-3">
+        <div className="grid gap-3 sm:grid-cols-4">
           <div>
             <label className="text-xs font-semibold text-muted-foreground">
               Goal
@@ -1541,7 +1739,22 @@ function EditClientPlanAndPaymentModal({
             >
               <option value="Weight Loss">Weight Loss</option>
               <option value="Weight Gain">Weight Gain</option>
+              <option value="Muscle Gain">Muscle Gain</option>
               <option value="Healthy Meal">Healthy Meal</option>
+            </select>
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Diet Type
+            </label>
+            <select
+              value={dietPreference}
+              onChange={(e) => setDietPreference(e.target.value)}
+              className="mt-1 w-full rounded-xl border bg-card px-2.5 py-1.5"
+            >
+              <option value="Non-Veg">Non-Veg</option>
+              <option value="Pure Veg">Veg (Pure Veg)</option>
+              <option value="Eggetarian">Eggetarian</option>
             </select>
           </div>
           <div>

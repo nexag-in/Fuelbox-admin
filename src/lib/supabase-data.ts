@@ -96,9 +96,26 @@ export interface ClientRecord {
   activity: string;
   lead_source: string;
   lead_source_detail: string;
+  diet_preference?: string;
+  portal_password_updated_at?: string | null;
   status: "active" | "inactive";
   enquiry_id: string | null;
   created_at: string;
+}
+
+export interface SkipRequestRecord {
+  id: string;
+  client_id: string;
+  subscription_id: string;
+  skip_date: string;
+  meals: string[];
+  initiated_by: "client" | "admin";
+  status: "pending_admin" | "pending_client" | "confirmed" | "rejected";
+  reason: string;
+  admin_note: string;
+  created_at: string;
+  updated_at: string;
+  resolved_at: string | null;
 }
 
 export interface SubscriptionRecord {
@@ -276,6 +293,7 @@ export interface TfbData {
   manualIncome: ManualIncomeRecord[];
   dailyChecklists: DailyChecklistRecord[];
   auditLogs: AuditLogRecord[];
+  skipRequests?: SkipRequestRecord[];
   accountSummaries: {
     product: { opening: number; allocated: number; expenses: number; balance: number; purchases: number };
     delivery: { opening: number; allocated: number; expenses: number; balance: number; purchases: number };
@@ -399,13 +417,14 @@ export async function fetchAllTfbData(): Promise<TfbData> {
     incRes,
     checkRes,
     auditRes,
+    skipReqRes,
   ] = await Promise.all([
     supabase.from("allocation_settings").select("*").eq("id", 1).maybeSingle(),
     supabase.from("opening_balances").select("*"),
     supabase.from("food_items").select("*").order("name"),
     supabase.from("master_menu_custom").select("*"),
     supabase.from("enquiries").select("*").order("created_at", { ascending: false }),
-    supabase.from("clients").select("*").order("code"),
+    supabase.from("clients").select("id,code,name,phone,address,height_cm,weight_kg,goal,activity,lead_source,lead_source_detail,status,enquiry_id,created_at,diet_preference,portal_password_updated_at").order("code"),
     supabase.from("subscriptions").select("*").order("created_at", { ascending: false }),
     supabase.from("meal_logs").select("*").order("log_date"),
     supabase.from("payments").select("*").order("created_at", { ascending: false }),
@@ -416,14 +435,23 @@ export async function fetchAllTfbData(): Promise<TfbData> {
     supabase.from("manual_income").select("*").order("entry_date", { ascending: false }),
     supabase.from("daily_checklists").select("*").order("date", { ascending: false }),
     supabase.from("audit_logs").select("*").order("id", { ascending: false }).limit(300),
+    supabase.from("skip_requests").select("*").order("created_at", { ascending: false }),
   ]);
+
+  let finalClientsRes = clientsRes;
+  if (
+    finalClientsRes.error &&
+    /column .* does not exist|PGRST204/i.test(finalClientsRes.error.message || "")
+  ) {
+    finalClientsRes = await supabase.from("clients").select("*").order("code");
+  }
 
   const firstErr =
     settingsRes.error ||
     openingRes.error ||
     foodRes.error ||
     enqRes.error ||
-    clientsRes.error ||
+    finalClientsRes.error ||
     subsRes.error ||
     logsRes.error ||
     paysRes.error ||
@@ -491,7 +519,10 @@ export async function fetchAllTfbData(): Promise<TfbData> {
     final_total_price: Number(e.final_total_price),
   }));
 
-  const clients: ClientRecord[] = clientsRes.data || [];
+  const clients: ClientRecord[] = (finalClientsRes.data || []).map((c: any) => {
+    const { portal_password_hash: _omit, ...rest } = c;
+    return rest as ClientRecord;
+  });
   const subscriptions: SubscriptionRecord[] = (subsRes.data || []).map((s: any) => ({
     ...s,
     package_amount: Number(s.package_amount),
@@ -535,6 +566,9 @@ export async function fetchAllTfbData(): Promise<TfbData> {
   }));
   const dailyChecklists: DailyChecklistRecord[] = checkRes.data || [];
   const auditLogs: AuditLogRecord[] = auditRes.data || [];
+  const skipRequests: SkipRequestRecord[] = skipReqRes.error
+    ? []
+    : ((skipReqRes.data || []) as SkipRequestRecord[]);
 
   // Auto-Expire Check (24h–72h grace period without upgrade -> move client to inactive)
   await runAutoExpireCheck(clients, subscriptions, settings.autoExpireHours);
@@ -567,6 +601,7 @@ export async function fetchAllTfbData(): Promise<TfbData> {
     manualIncome,
     dailyChecklists,
     auditLogs,
+    skipRequests,
     accountSummaries,
   };
 }
@@ -1751,6 +1786,7 @@ export async function updateClientPlanAndPayment(params: {
   activity?: string;
   leadSource: string;
   leadSourceDetail: string;
+  dietPreference?: string;
   notes?: string;
   meals?: MealSlot[];
   schedule?: Schedule;
@@ -1767,7 +1803,7 @@ export async function updateClientPlanAndPayment(params: {
 }) {
   const { client, sub, payment, settings } = params;
 
-  const { error: cErr } = await supabase
+  let { error: cErr } = await supabase
     .from("clients")
     .update({
       name: params.name,
@@ -1779,8 +1815,26 @@ export async function updateClientPlanAndPayment(params: {
       activity: params.activity ?? client.activity,
       lead_source: params.leadSource,
       lead_source_detail: params.leadSourceDetail,
+      ...(params.dietPreference ? { diet_preference: params.dietPreference } : {}),
     })
     .eq("id", client.id);
+  if (cErr && /diet_preference|PGRST204/i.test(cErr.message || "")) {
+    const retry = await supabase
+      .from("clients")
+      .update({
+        name: params.name,
+        phone: params.phone,
+        address: params.address,
+        height_cm: params.heightCm ?? client.height_cm,
+        weight_kg: params.weightKg ?? client.weight_kg,
+        goal: params.goal,
+        activity: params.activity ?? client.activity,
+        lead_source: params.leadSource,
+        lead_source_detail: params.leadSourceDetail,
+      })
+      .eq("id", client.id);
+    cErr = retry.error;
+  }
   if (cErr) throw cErr;
 
   const effectiveMeals = params.meals ?? sub?.meals ?? [];
@@ -2316,4 +2370,47 @@ export async function updateClientSubscriptionMenu(params: {
     sub.id,
     `Updated ${scaledMenu.length} meal items in client menu (${client.name})`
   );
+}
+
+export async function adminSetClientPortalPassword(params: {
+  clientId: string;
+  password: string;
+}) {
+  const { error } = await supabase.rpc("admin_set_client_portal_password", {
+    p_client_id: params.clientId,
+    p_password: params.password,
+  });
+  if (error) throw error;
+}
+
+export async function adminInitiateSkipRequest(params: {
+  clientId: string;
+  subscriptionId: string;
+  skipDate: string;
+  meals: string[];
+  reason?: string;
+}) {
+  const { data, error } = await supabase.rpc("admin_initiate_skip_request", {
+    p_client_id: params.clientId,
+    p_subscription_id: params.subscriptionId,
+    p_skip_date: params.skipDate,
+    p_meals: params.meals,
+    p_reason: params.reason ?? "",
+  });
+  if (error) throw error;
+  return data as SkipRequestRecord;
+}
+
+export async function adminResolveSkipRequest(params: {
+  requestId: string;
+  approve: boolean;
+  note?: string;
+}) {
+  const { data, error } = await supabase.rpc("admin_resolve_skip_request", {
+    p_request_id: params.requestId,
+    p_approve: params.approve,
+    p_note: params.note ?? "",
+  });
+  if (error) throw error;
+  return data as SkipRequestRecord;
 }
