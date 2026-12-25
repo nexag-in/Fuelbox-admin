@@ -39,7 +39,6 @@ import {
 import { addDays, ddmmyyyy, todayISO } from "@/lib/schedule";
 import {
   addExpense,
-  evaluateUnifiedFoodExpenseFunding,
   removeExpense,
   requestReserveUnlock,
   saveAllocationSettingsAndBalances,
@@ -1171,21 +1170,6 @@ function SalesExpenseForm({
     Boolean(expense?.uses_reserve)
   );
   const [busy, setBusy] = useState(false);
-  const [profitFallbackPrompt, setProfitFallbackPrompt] = useState<{
-    fromFood70: number;
-    fromProfit: number;
-    payload: {
-      category: string;
-      party: string;
-      itemName: string;
-      description: string;
-      quantity: number | null;
-      unit: string;
-      amount: number;
-      expenseDate: string;
-      notes: string;
-    };
-  } | null>(null);
 
   const isProfitFood = account === "profit" && category === "Food Material";
   const isProfitProduct =
@@ -1222,40 +1206,6 @@ function SalesExpenseForm({
     setNotes("");
   }
 
-  async function confirmProfitFallback() {
-    if (!profitFallbackPrompt || busy) return;
-    setBusy(true);
-    try {
-      const p = profitFallbackPrompt.payload;
-      await addExpense({
-        data,
-        account: "food",
-        category: p.category,
-        party: p.party,
-        itemName: p.itemName,
-        description: p.description,
-        quantity: p.quantity,
-        unit: p.unit,
-        amount: p.amount,
-        expenseDate: p.expenseDate,
-        notes: p.notes,
-        usesReserve: false,
-        allowProfitFallback: true,
-      });
-      toast.success(
-        `Saved Food expense: ${rupee(profitFallbackPrompt.fromFood70)} from 70% Food + ${rupee(profitFallbackPrompt.fromProfit)} from 30% Profit.`
-      );
-      setProfitFallbackPrompt(null);
-      clearFormFields();
-      await qc.invalidateQueries({ queryKey: ["tfb-data"] });
-      onDone?.();
-    } catch (err: any) {
-      toast.error(err.message || "Failed to save expense");
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     const numAmt = Number(amount);
@@ -1283,32 +1233,12 @@ function SalesExpenseForm({
           toast.error("Insufficient balance. Cannot add this expense.");
           return;
         }
-      } else if (account === "food" && !usesReserve) {
-        const plan = evaluateUnifiedFoodExpenseFunding({
-          amount: numAmt,
-          foodOpenBalance: data.accountSummaries.foodOpen.balance,
-          profitBalance: data.accountSummaries.profit.balance,
-        });
-        if (plan.kind === "blocked") {
-          toast.error(plan.message);
-          return;
-        }
-        if (plan.kind === "needs_profit_confirm") {
-          setProfitFallbackPrompt({
-            fromFood70: plan.fromFood70,
-            fromProfit: plan.fromProfit,
-            payload: {
-              category,
-              party: party.trim(),
-              itemName: resolvedItemName,
-              description: resolvedDescription,
-              quantity: quantity ? Number(quantity) : null,
-              unit: quantity ? unit.trim() : "",
-              amount: numAmt,
-              expenseDate,
-              notes: notes.trim(),
-            },
-          });
+      } else if (account === "food") {
+        const availableFood = usesReserve
+          ? Math.max(0, data.accountSummaries.foodReserve.unlockedAvailable)
+          : Math.max(0, data.accountSummaries.foodOpen.balance);
+        if (numAmt > availableFood + 0.01) {
+          toast.error("You don't have the balance.");
           return;
         }
       }
@@ -1352,25 +1282,7 @@ function SalesExpenseForm({
       await qc.invalidateQueries({ queryKey: ["tfb-data"] });
       onDone?.();
     } catch (err: any) {
-      if (err?.code === "FOOD_70_EXCEEDED") {
-        setProfitFallbackPrompt({
-          fromFood70: Number(err.fromFood70 ?? 0),
-          fromProfit: Number(err.fromProfit ?? numAmt),
-          payload: {
-            category,
-            party: party.trim(),
-            itemName: resolvedItemName,
-            description: resolvedDescription,
-            quantity: quantity ? Number(quantity) : null,
-            unit: quantity ? unit.trim() : "",
-            amount: numAmt,
-            expenseDate,
-            notes: notes.trim(),
-          },
-        });
-      } else {
-        toast.error(err.message || "Failed to save expense");
-      }
+      toast.error(err.message || "Failed to save expense");
     } finally {
       setBusy(false);
     }
@@ -1565,55 +1477,6 @@ function SalesExpenseForm({
           </div>
         </form>
       </div>
-
-      <Modal
-        open={Boolean(profitFallbackPrompt)}
-        onClose={() => {
-          setProfitFallbackPrompt(null);
-          toast.error("Insufficient amount to add this expense.");
-        }}
-        title="Use 30% Profit Balance?"
-        subtitle="Insufficient balance in 70%. Do you want to use 30% (Profit) balance?"
-      >
-        {profitFallbackPrompt && (
-          <div className="space-y-4 text-sm">
-            <div className="rounded-xl border bg-muted/40 p-3 space-y-1 text-xs">
-              <div className="flex justify-between">
-                <span>70% Food Material used</span>
-                <span className="font-semibold">
-                  {rupee(profitFallbackPrompt.fromFood70)}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span>30% Profit balance needed</span>
-                <span className="font-semibold text-primary">
-                  {rupee(profitFallbackPrompt.fromProfit)}
-                </span>
-              </div>
-            </div>
-            <div className="flex justify-end gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => {
-                  setProfitFallbackPrompt(null);
-                  toast.error("Insufficient amount to add this expense.");
-                }}
-              >
-                No / Cancel
-              </Button>
-              <Button
-                type="button"
-                disabled={busy}
-                onClick={confirmProfitFallback}
-              >
-                {busy && <Loader2 className="h-4 w-4 animate-spin" />}
-                Yes, Use 30% Profit
-              </Button>
-            </div>
-          </div>
-        )}
-      </Modal>
     </div>
   );
 }

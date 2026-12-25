@@ -1446,94 +1446,12 @@ export async function addExpense(params: {
   }
 
   if (params.account === "food") {
-    const { foodOpen, foodReserve, profit } = params.data.accountSummaries;
-    if (params.usesReserve) {
-      if (params.amount > Math.max(0, foodReserve.unlockedAvailable) + 0.01) {
-        throw new Error(
-          `Only ₹${foodReserve.unlockedAvailable} has been unlocked from the ${params.data.settings.foodReservePct}% Reserve.`
-        );
-      }
-    } else {
-      const plan = evaluateUnifiedFoodExpenseFunding({
-        amount: params.amount,
-        foodOpenBalance: foodOpen.balance,
-        profitBalance: profit.balance,
-      });
-
-      if (plan.kind === "blocked") {
-        throw new Error(plan.message);
-      }
-
-      if (plan.kind === "needs_profit_confirm") {
-        if (!params.allowProfitFallback) {
-          const err = new Error(
-            "Insufficient balance in 70%. Do you want to use 30% (Profit) balance?"
-          ) as Error & {
-            code?: string;
-            fromFood70?: number;
-            fromProfit?: number;
-          };
-          err.code = "FOOD_70_EXCEEDED";
-          err.fromFood70 = plan.fromFood70;
-          err.fromProfit = plan.fromProfit;
-          throw err;
-        }
-
-        const noteTag = `[70% Food: ${plan.fromFood70}, 30% Profit: ${plan.fromProfit}]`;
-        const mergedNotes = [params.notes, noteTag].filter(Boolean).join(" · ");
-
-        if (plan.fromFood70 > 0) {
-          const { error: fErr } = await supabase.from("account_expenses").insert({
-            account: "food",
-            category: params.category,
-            party: params.party,
-            item_name: params.itemName,
-            description: params.description || "",
-            quantity: params.quantity,
-            unit: params.unit,
-            amount: plan.fromFood70,
-            expense_date: params.expenseDate,
-            notes: mergedNotes,
-            uses_reserve: false,
-            status: "active",
-          });
-          if (fErr) throw fErr;
-        }
-
-        const foodDesc = [params.category, params.itemName, params.description]
-          .filter(Boolean)
-          .join(" · ");
-        const { data: pRow, error: pErr } = await supabase
-          .from("account_expenses")
-          .insert({
-            account: "profit",
-            category: "Food Material",
-            party: params.party,
-            item_name: foodDesc || "Food Material",
-            description: params.description || params.category,
-            quantity: params.quantity,
-            unit: params.unit,
-            amount: plan.fromProfit,
-            expense_date: params.expenseDate,
-            notes: mergedNotes,
-            uses_reserve: false,
-            status: "active",
-          })
-          .select()
-          .single();
-        if (pErr) throw pErr;
-
-        await logAudit(
-          null,
-          null,
-          "Operations",
-          "Added food expense with 30% Profit fallback",
-          "expense",
-          pRow.id,
-          `${pRow.txn_id} · Food 70%: ₹${plan.fromFood70} · 30% Profit: ₹${plan.fromProfit}`
-        );
-        return pRow;
-      }
+    const { foodOpen, foodReserve } = params.data.accountSummaries;
+    const availableFood = params.usesReserve
+      ? Math.max(0, foodReserve.unlockedAvailable)
+      : Math.max(0, foodOpen.balance);
+    if (params.amount > availableFood + 0.01) {
+      throw new Error("You don't have the balance.");
     }
   }
 
