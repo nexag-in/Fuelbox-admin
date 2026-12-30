@@ -27,10 +27,11 @@ import { exportAccountWorkbook } from "@/lib/excel-export";
 import { rupee } from "@/lib/finance";
 import { downloadCustomerStickersPdf } from "@/lib/pdf-export";
 import {
-  buildPlanDays,
+  buildSubscriptionPlanDays,
   ddmmyyyy,
   kitchenMealsForDay,
   todayISO,
+  type MealSlot,
 } from "@/lib/schedule";
 import type { StaffSession, TfbData } from "@/lib/supabase-data";
 import { Badge, Button, Card, StatCard } from "@/components/ui";
@@ -180,6 +181,7 @@ function ProductBoxesAndStickers({ data }: { data: TfbData }) {
       phone: string;
       goal: string;
       meals: string[];
+      mealsSlots: MealSlot[];
       scaledMenu: any[];
     }[] = [];
     let b = 0;
@@ -192,28 +194,35 @@ function ProductBoxesAndStickers({ data }: { data: TfbData }) {
         (sub) => sub.client_id === c.id && sub.status === "active"
       )) {
         const logs = data.mealLogs.filter((lg) => lg.subscription_id === s.id);
-        const days = buildPlanDays(
-          s.start_date,
-          s.duration_days,
-          s.schedule,
-          s.meals.map((m) => m.meal),
-          logs
-        );
+        const days = buildSubscriptionPlanDays(s, logs);
         const day = days.find((dy) => dy.date === date);
         if (!day) continue;
         const meals = kitchenMealsForDay(day);
         if (meals.length === 0) continue;
-        for (const mn of meals) {
-          if (mn === "Breakfast") b++;
-          if (mn === "Lunch") l++;
-          if (mn === "Dinner") d++;
+        const mealLabels: string[] = [];
+        for (const m of day.meals) {
+          if (!meals.includes(m.meal) || m.plannedBoxes <= 0) continue;
+          const boxCount = m.plannedBoxes;
+          if (m.meal === "Breakfast") b += boxCount;
+          if (m.meal === "Lunch") l += boxCount;
+          if (m.meal === "Dinner") d += boxCount;
+          mealLabels.push(boxCount > 1 ? `${m.meal} x${boxCount}` : m.meal);
         }
+        if (mealLabels.length === 0) continue;
         out.push({
           clientName: c.name,
           clientCode: c.code,
           phone: c.phone,
           goal: s.goal,
-          meals,
+          meals: mealLabels,
+          mealsSlots: day.meals
+            .filter((m) => m.plannedBoxes > 0)
+            .map((m) => ({
+              meal: m.meal,
+              time:
+                s.meals.find((sl) => sl.meal === m.meal)?.time || "07:30 AM",
+              boxes: m.plannedBoxes,
+            })),
           scaledMenu: s.scaled_menu,
         });
       }
@@ -283,6 +292,7 @@ function ProductBoxesAndStickers({ data }: { data: TfbData }) {
                       customerName: row.clientName,
                       phone: row.phone,
                       goal: row.goal,
+                      meals: row.mealsSlots,
                       scaledMenu: row.scaledMenu,
                     })
                   }

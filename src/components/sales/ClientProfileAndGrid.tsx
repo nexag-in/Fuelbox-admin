@@ -35,23 +35,34 @@ import {
 import {
   DAYS_OF_WEEK,
   getDisplayIngredients,
+  getStandardIngredientPerUnit,
+  MEAL_LABEL_MAP,
+  type DayOfWeek,
   type IngredientUnit,
   type MacroRole,
 } from "@/lib/master-menu";
 import { downloadCustomerStickersPdf } from "@/lib/pdf-export";
 import {
   ACTIVITY_OPTIONS,
+  buildManualFixedSixDayMenu,
   formatIngredientQty,
+  recalculateEditedMeal,
+  removeEditedMealIngredient,
   type ScaledIngredient,
   type ScaledMeal,
 } from "@/lib/scaling";
 import {
   addDays,
-  buildPlanDays,
+  buildSubscriptionPlanDays,
+  computeBoxTypeSubscriptionStats,
   computeEndDate,
+  dailyPlannedBoxes,
+  dayOfWeekForDate,
   dayStatus,
   daySummary,
   ddmmyyyy,
+  isBoxTypeSubscription,
+  slotBoxCount,
   todayISO,
   type MealName,
   type MealSlot,
@@ -75,6 +86,7 @@ import {
   unmarkMealStatus,
   updateClientPlanAndPayment,
   updateClientSubscriptionMenu,
+  updateMultipleClientsTodayMenu,
   upgradeOrRenewSubscription,
   type ClientRecord,
   type PaymentEntryRecord,
@@ -115,6 +127,7 @@ export function ClientListAndProfile({
     client: ClientRecord;
     sub: SubscriptionRecord;
   } | null>(null);
+  const [showEditTodayMenu, setShowEditTodayMenu] = useState(false);
 
   const selectedClient = data.clients.find((c) => c.id === selectedClientId);
 
@@ -188,14 +201,23 @@ export function ClientListAndProfile({
             ))}
           </div>
 
-          <div className="relative w-full sm:w-64">
-            <Search className="absolute top-2.5 left-3 h-3.5 w-3.5 text-muted-foreground" />
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search TFBC code, name, phone..."
-              className="w-full rounded-xl border bg-card py-1.5 pr-3 pl-8 text-xs"
-            />
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={() => setShowEditTodayMenu(true)}
+            >
+              <UtensilsCrossed className="h-3.5 w-3.5" /> Edit Today Menu
+            </Button>
+            <div className="relative w-full sm:w-64">
+              <Search className="absolute top-2.5 left-3 h-3.5 w-3.5 text-muted-foreground" />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search TFBC code, name, phone..."
+                className="w-full rounded-xl border bg-card py-1.5 pr-3 pl-8 text-xs"
+              />
+            </div>
           </div>
         </div>
       </Card>
@@ -254,14 +276,62 @@ export function ClientListAndProfile({
                       </td>
                       <td className="p-3 text-xs">
                         {latestSub ? (
-                          <>
-                            <div className="font-semibold capitalize">
-                              {latestSub.type} · {latestSub.duration_days}d
-                            </div>
-                            <div className="text-muted-foreground">
-                              {latestSub.meals.map((m) => m.meal).join(", ")}
-                            </div>
-                          </>
+                          isBoxTypeSubscription(latestSub) ? (
+                            (() => {
+                              const clientLogs = data.mealLogs.filter(
+                                (l) => l.subscription_id === latestSub.id
+                              );
+                              const bStats = computeBoxTypeSubscriptionStats(
+                                latestSub,
+                                clientLogs
+                              );
+                              return (
+                                <div className="space-y-1">
+                                  <div className="flex flex-wrap items-center gap-1 font-semibold">
+                                    <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                                      Box Type
+                                    </span>
+                                    <span>
+                                      {bStats.totalBoxes} total · {bStats.boxesPerDay}/day ·{" "}
+                                      {latestSub.duration_days}d
+                                    </span>
+                                  </div>
+                                  <div className="text-muted-foreground">
+                                    {(["Breakfast", "Lunch", "Dinner"] as MealName[])
+                                      .filter((mn) => bStats.byMeal[mn].boxesPerDay > 0)
+                                      .map(
+                                        (mn) =>
+                                          `${mn}: ${bStats.byMeal[mn].totalBoxes} (${bStats.byMeal[mn].boxesPerDay}/d)`
+                                      )
+                                      .join(" · ")}
+                                  </div>
+                                  <div className="flex flex-wrap gap-2 text-[11px] font-semibold">
+                                    <span className="text-emerald-700">
+                                      Got: {bStats.deliveredBoxes}
+                                    </span>
+                                    <span className="text-primary">
+                                      Rem: {bStats.remainingBoxes}
+                                    </span>
+                                  </div>
+                                </div>
+                              );
+                            })()
+                          ) : (
+                            <>
+                              <div className="font-semibold capitalize">
+                                {latestSub.type} · {latestSub.duration_days}d
+                              </div>
+                              <div className="text-muted-foreground">
+                                {latestSub.meals
+                                  .map((m) =>
+                                    slotBoxCount(m) > 1
+                                      ? `${m.meal} x${slotBoxCount(m)}`
+                                      : m.meal
+                                  )
+                                  .join(", ")}
+                              </div>
+                            </>
+                          )
                         ) : (
                           "—"
                         )}
@@ -433,6 +503,13 @@ export function ClientListAndProfile({
           onClose={() => setViewMenuTarget(null)}
         />
       )}
+
+      {showEditTodayMenu && (
+        <EditTodayMenuModal
+          data={data}
+          onClose={() => setShowEditTodayMenu(false)}
+        />
+      )}
     </div>
   );
 }
@@ -464,6 +541,9 @@ export function ClientProfileView({
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [selectedDay, setSelectedDay] = useState<PlanDay | null>(null);
+  const [deliveredQtyByMeal, setDeliveredQtyByMeal] = useState<
+    Record<string, number>
+  >({});
   const [portalPw, setPortalPw] = useState("");
   const [showPwBox, setShowPwBox] = useState(false);
 
@@ -484,17 +564,19 @@ export function ClientProfileView({
     ? activeSub.meals.map((m) => m.meal)
     : [];
   const days = activeSub
-    ? buildPlanDays(
-        activeSub.start_date,
-        activeSub.duration_days,
-        activeSub.schedule,
-        mealNames,
-        subLogs
-      )
+    ? buildSubscriptionPlanDays(activeSub, subLogs)
     : [];
 
   const summary = daySummary(days);
   const today = todayISO();
+
+  const boxStats = useMemo(
+    () =>
+      activeSub && isBoxTypeSubscription(activeSub)
+        ? computeBoxTypeSubscriptionStats(activeSub, subLogs)
+        : null,
+    [activeSub, subLogs]
+  );
 
   const perMealCounters = useMemo(() => {
     const counts: Record<
@@ -603,7 +685,8 @@ export function ClientProfileView({
   async function handleMealAction(
     date: string,
     mealType: MealType,
-    action: "delivered" | "skipped" | "rejected" | "undo"
+    action: "delivered" | "skipped" | "rejected" | "undo",
+    deliveredBoxes?: number
   ) {
     if (!activeSub) return;
     setBusy(true);
@@ -625,6 +708,7 @@ export function ClientProfileView({
           logDate: date,
           mealType,
           status: action,
+          deliveredBoxes,
         });
         toast.success(
           action === "skipped"
@@ -718,12 +802,17 @@ export function ClientProfileView({
       <Card className="p-5">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Badge variant="wine">{client.code}</Badge>
               <Badge variant={client.status === "active" ? "green" : "neutral"}>
                 {client.status.toUpperCase()}
               </Badge>
               <Badge variant="blue">{client.goal}</Badge>
+              {activeSub && isBoxTypeSubscription(activeSub) && (
+                <Badge variant="amber">
+                  Box Type · {dailyPlannedBoxes(activeSub.meals)} boxes/day
+                </Badge>
+              )}
             </div>
             <h2 className="mt-2 text-2xl font-bold">{client.name}</h2>
             <p className="text-xs text-muted-foreground">
@@ -747,12 +836,18 @@ export function ClientProfileView({
               </div>
             </div>
             <div className="rounded-xl bg-muted px-3 py-2">
-              <div className="text-[11px] text-muted-foreground">Days Progress</div>
+              <div className="text-[11px] text-muted-foreground">
+                {boxStats ? "Total Boxes Progress" : "Days Progress"}
+              </div>
               <div className="text-base font-bold">
-                {summary.delivered} / {activeSub?.duration_days ?? 0}
+                {boxStats
+                  ? `${boxStats.deliveredBoxes} / ${boxStats.totalBoxes}`
+                  : `${summary.delivered} / ${activeSub?.duration_days ?? 0}`}
               </div>
               <div className="text-[10px] text-muted-foreground">
-                Rem: {summary.remaining}
+                {boxStats
+                  ? `Rem: ${boxStats.remainingBoxes} boxes (${summary.remaining}d)`
+                  : `Rem: ${summary.remaining}`}
               </div>
             </div>
             <div className="rounded-xl bg-muted px-3 py-2">
@@ -769,31 +864,137 @@ export function ClientProfileView({
           </div>
         </div>
 
-        {activeSub && (
-          <div className="mt-4 grid gap-3 border-t pt-4 sm:grid-cols-3">
-            {mealNames.map((mealName) => {
-              const c = perMealCounters[mealName];
-              return (
-                <div
-                  key={mealName}
-                  className="flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-xs"
-                >
-                  <div>
-                    <div className="font-bold text-foreground">{mealName}</div>
-                    <div className="text-muted-foreground">
-                      Total boxes: {c.total}
+        {activeSub && boxStats ? (
+          <div className="mt-4 space-y-3 border-t pt-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-foreground">
+                  Box Type Plan Breakdown
+                </h3>
+                <p className="text-xs text-muted-foreground">
+                  Overall Total: <strong>{boxStats.totalBoxes} boxes</strong> ·{" "}
+                  <strong>{boxStats.boxesPerDay} boxes/day</strong> across{" "}
+                  {activeSub.duration_days} days
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2 text-xs">
+                <Badge variant="neutral">
+                  Total: {boxStats.totalBoxes} boxes
+                </Badge>
+                <Badge variant="green">
+                  Got (Delivered): {boxStats.deliveredBoxes}
+                </Badge>
+                <Badge variant="blue">
+                  Remaining: {boxStats.remainingBoxes}
+                </Badge>
+                {boxStats.skippedBoxes > 0 && (
+                  <Badge variant="amber">
+                    Skipped: {boxStats.skippedBoxes}
+                  </Badge>
+                )}
+                {boxStats.rejectedBoxes > 0 && (
+                  <Badge variant="red">
+                    Rejected: {boxStats.rejectedBoxes}
+                  </Badge>
+                )}
+              </div>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-3">
+              {(["Breakfast", "Lunch", "Dinner"] as MealName[]).map((mn) => {
+                const mb = boxStats.byMeal[mn];
+                const included = mb.boxesPerDay > 0 || mb.totalBoxes > 0;
+                return (
+                  <div
+                    key={mn}
+                    className={`rounded-xl border px-3.5 py-3 text-xs ${
+                      included ? "bg-card" : "bg-muted/40 opacity-65"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-sm font-bold text-foreground">
+                        {mn}
+                      </span>
+                      <Badge variant={included ? "amber" : "neutral"}>
+                        {included ? `${mb.boxesPerDay} box/day` : "0 / day"}
+                      </Badge>
+                    </div>
+                    {included ? (
+                      <div className="mt-2.5 grid grid-cols-3 gap-2 text-center">
+                        <div className="rounded-lg bg-muted/60 px-2 py-1.5">
+                          <div className="text-[10px] text-muted-foreground">
+                            Total
+                          </div>
+                          <div className="text-sm font-bold text-foreground">
+                            {mb.totalBoxes}
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-emerald-50 px-2 py-1.5">
+                          <div className="text-[10px] text-emerald-800">Got</div>
+                          <div className="text-sm font-bold text-emerald-700">
+                            {mb.deliveredBoxes}
+                          </div>
+                        </div>
+                        <div className="rounded-lg bg-primary/10 px-2 py-1.5">
+                          <div className="text-[10px] text-primary">
+                            Remaining
+                          </div>
+                          <div className="text-sm font-bold text-primary">
+                            {mb.remainingBoxes}
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="mt-2 text-[11px] text-muted-foreground">
+                        Not included in this box plan (0 boxes).
+                      </div>
+                    )}
+                    {included && (mb.skippedBoxes > 0 || mb.rejectedBoxes > 0) && (
+                      <div className="mt-2 flex gap-3 text-[11px] font-semibold">
+                        {mb.skippedBoxes > 0 && (
+                          <span className="text-amber-700">
+                            Skipped: {mb.skippedBoxes}
+                          </span>
+                        )}
+                        {mb.rejectedBoxes > 0 && (
+                          <span className="text-rose-700">
+                            Rejected: {mb.rejectedBoxes}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          activeSub && (
+            <div className="mt-4 grid gap-3 border-t pt-4 sm:grid-cols-3">
+              {mealNames.map((mealName) => {
+                const c = perMealCounters[mealName];
+                return (
+                  <div
+                    key={mealName}
+                    className="flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-xs"
+                  >
+                    <div>
+                      <div className="font-bold text-foreground">{mealName}</div>
+                      <div className="text-muted-foreground">
+                        Total boxes: {c.total}
+                      </div>
+                    </div>
+                    <div className="flex gap-2 font-semibold">
+                      <span className="text-emerald-700">✓ {c.delivered}</span>
+                      <span className="text-amber-700">Skip {c.skipped}</span>
+                      <span className="text-rose-700">Rej {c.rejected}</span>
+                      <span className="text-muted-foreground">Rem {c.upcoming}</span>
                     </div>
                   </div>
-                  <div className="flex gap-2 font-semibold">
-                    <span className="text-emerald-700">✓ {c.delivered}</span>
-                    <span className="text-amber-700">Skip {c.skipped}</span>
-                    <span className="text-rose-700">Rej {c.rejected}</span>
-                    <span className="text-muted-foreground">Rem {c.upcoming}</span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          )
         )}
       </Card>
 
@@ -1040,75 +1241,134 @@ export function ClientProfileView({
           }
         >
           <div className="space-y-3">
-            {selectedDay.meals.map((m) => (
-              <div
-                key={m.meal}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3"
-              >
-                <div>
-                  <div className="font-bold">{m.meal}</div>
-                  <div className="text-xs capitalize text-muted-foreground">
-                    Status: <strong>{m.status}</strong>
+            {selectedDay.meals
+              .filter((m) => (m.plannedBoxes ?? 1) > 0)
+              .map((m) => {
+              const slot = activeSub?.meals.find((sl) => sl.meal === m.meal);
+              const plannedBoxes = m.plannedBoxes ?? slotBoxCount(slot);
+              const actualDeliveredBoxes = m.deliveredBoxes ?? 0;
+              const qtyKey = `${selectedDay.date}|${m.mealType}`;
+              const qtyInput = Math.max(
+                1,
+                Math.min(plannedBoxes, deliveredQtyByMeal[qtyKey] ?? plannedBoxes)
+              );
+              return (
+                <div
+                  key={m.meal}
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3"
+                >
+                  <div>
+                    <div className="font-bold">
+                      {m.meal}
+                      {(plannedBoxes > 1 || selectedDay.carry) && (
+                        <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
+                          Planned: {plannedBoxes} box{plannedBoxes > 1 ? "es" : ""}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs capitalize text-muted-foreground">
+                      Status: <strong>{m.status}</strong>
+                      {m.status === "delivered" && plannedBoxes > 1 && (
+                        <span>
+                          {" "}
+                          · Delivered: <strong>{actualDeliveredBoxes}/{plannedBoxes}</strong> boxes
+                          {actualDeliveredBoxes < plannedBoxes
+                            ? ` (${plannedBoxes - actualDeliveredBoxes} carried fwd)`
+                            : ""}
+                        </span>
+                      )}
+                    </div>
                   </div>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {m.status === "upcoming" ? (
-                    <>
-                      <Button
-                        size="sm"
-                        disabled={busy}
-                        onClick={() =>
-                          handleMealAction(selectedDay.date, m.mealType, "delivered")
-                        }
-                      >
-                        <Check className="h-3.5 w-3.5" /> Delivered
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        disabled={busy}
-                        onClick={() =>
-                          handleAdminInitiateSkip(selectedDay.date, m.mealType)
-                        }
-                      >
-                        Request Skip (Client Confirm)
-                      </Button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {m.status === "upcoming" ? (
+                      <>
+                        {plannedBoxes > 1 && (
+                          <div className="flex items-center gap-1 rounded-lg border bg-card px-2 py-1 text-xs">
+                            <span className="text-[11px] text-muted-foreground">
+                              Qty:
+                            </span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={plannedBoxes}
+                              value={qtyInput}
+                              onChange={(e) =>
+                                setDeliveredQtyByMeal((prev) => ({
+                                  ...prev,
+                                  [qtyKey]: Math.max(
+                                    1,
+                                    Math.min(
+                                      plannedBoxes,
+                                      Number(e.target.value) || 1
+                                    )
+                                  ),
+                                }))
+                              }
+                              className="w-12 text-center font-bold text-primary focus:outline-none"
+                            />
+                          </div>
+                        )}
+                        <Button
+                          size="sm"
+                          disabled={busy}
+                          onClick={() =>
+                            handleMealAction(
+                              selectedDay.date,
+                              m.mealType,
+                              "delivered",
+                              plannedBoxes > 1 ? qtyInput : undefined
+                            )
+                          }
+                        >
+                          <Check className="h-3.5 w-3.5" /> Delivered
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={busy}
+                          onClick={() =>
+                            handleAdminInitiateSkip(selectedDay.date, m.mealType)
+                          }
+                        >
+                          Request Skip (Client Confirm)
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={busy}
+                          onClick={() =>
+                            handleMealAction(selectedDay.date, m.mealType, "skipped")
+                          }
+                        >
+                          Skip Now (Admin Override)
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="danger"
+                          disabled={busy}
+                          onClick={() =>
+                            handleMealAction(selectedDay.date, m.mealType, "rejected")
+                          }
+                        >
+                          Reject
+                        </Button>
+                      </>
+                    ) : (
                       <Button
                         size="sm"
                         variant="outline"
                         disabled={busy}
                         onClick={() =>
-                          handleMealAction(selectedDay.date, m.mealType, "skipped")
+                          handleMealAction(selectedDay.date, m.mealType, "undo")
                         }
                       >
-                        Skip Now (Admin Override)
+                        <RotateCcw className="h-3.5 w-3.5" /> Undo ({m.status})
                       </Button>
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        disabled={busy}
-                        onClick={() =>
-                          handleMealAction(selectedDay.date, m.mealType, "rejected")
-                        }
-                      >
-                        Reject
-                      </Button>
-                    </>
-                  ) : (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={busy}
-                      onClick={() =>
-                        handleMealAction(selectedDay.date, m.mealType, "undo")
-                      }
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" /> Undo ({m.status})
-                    </Button>
-                  )}
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </Modal>
       )}
@@ -2639,6 +2899,7 @@ function ClientMenuModal({
                   customerName: client.name,
                   phone: client.phone,
                   goal: sub.goal,
+                  meals: sub.meals,
                   scaledMenu: menuItems.filter(
                     (m) =>
                       visibleDays.includes(m.day) && activeMealTypes.has(m.meal)
@@ -3121,6 +3382,536 @@ function EditClientMealModal({
           </Button>
         </div>
       </form>
+    </Modal>
+  );
+}
+
+function EditTodayMenuModal({
+  data,
+  onClose,
+}: {
+  data: TfbData;
+  onClose: () => void;
+}) {
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState(false);
+
+  const defaultTodayDay: DayOfWeek = dayOfWeekForDate(todayISO());
+
+  const activeTargets = useMemo(() => {
+    const out: { client: ClientRecord; sub: SubscriptionRecord }[] = [];
+    for (const c of data.clients) {
+      if (c.status !== "active") continue;
+      const sub = data.subscriptions.find(
+        (s) => s.client_id === c.id && s.status === "active"
+      );
+      if (sub) out.push({ client: c, sub });
+    }
+    return out;
+  }, [data.clients, data.subscriptions]);
+
+  const [applyMode, setApplyMode] = useState<"single" | "multi">("single");
+  const [singleClientId, setSingleClientId] = useState<string>(
+    activeTargets[0]?.client.id ?? ""
+  );
+  const [multiClientIds, setMultiClientIds] = useState<string[]>(() =>
+    activeTargets.map((t) => t.client.id)
+  );
+  const [selectedSlotKeys, setSelectedSlotKeys] = useState<MealType[]>([
+    "breakfast",
+    "lunch",
+    "dinner",
+  ]);
+  const [addingSlot, setAddingSlot] = useState<MealType | null>(null);
+  const [newIngName, setNewIngName] = useState<string>("Chicken");
+
+  const manualFixedMenu = useMemo(
+    () => buildManualFixedSixDayMenu(data.masterMenu),
+    [data.masterMenu]
+  );
+
+  function buildTodayMealsSeed(sourceSub?: SubscriptionRecord): Record<MealType, ScaledMeal> {
+    const result = {} as Record<MealType, ScaledMeal>;
+    for (const mealType of ["breakfast", "lunch", "dinner"] as MealType[]) {
+      const fromSub = (sourceSub?.scaled_menu || []).find(
+        (m) => m.day === defaultTodayDay && m.meal === mealType
+      );
+      if (fromSub) {
+        result[mealType] = JSON.parse(JSON.stringify(fromSub));
+        continue;
+      }
+      const fromFixed = manualFixedMenu.find(
+        (m) => m.day === defaultTodayDay && m.meal === mealType
+      );
+      if (fromFixed) {
+        result[mealType] = JSON.parse(JSON.stringify(fromFixed));
+        continue;
+      }
+      result[mealType] = {
+        day: defaultTodayDay,
+        dayIndex: (DAYS_OF_WEEK.indexOf(defaultTodayDay) + 1) as 1 | 2 | 3 | 4 | 5 | 6,
+        meal: mealType,
+        mealLabel: MEAL_LABEL_MAP[mealType],
+        title: MEAL_LABEL_MAP[mealType],
+        ingredients: [],
+        baseCost: 0,
+        scaledCost: 0,
+        baseMacros: {
+          protein: 0,
+          carbs: 0,
+          fiber: 0,
+          fat: 0,
+          calories: 0,
+        },
+        scaledMacros: {
+          protein: 0,
+          carbs: 0,
+          fiber: 0,
+          fat: 0,
+          calories: 0,
+        },
+      };
+    }
+    return result;
+  }
+
+  const [todayMealsMap, setTodayMealsMap] = useState<Record<MealType, ScaledMeal>>(
+    () => buildTodayMealsSeed(activeTargets[0]?.sub)
+  );
+
+  const ingredientCatalogMap = useMemo(() => {
+    const map = new Map<string, { unitCost: number; unit: IngredientUnit; costLabel: string }>();
+    for (const meal of data.masterMenu) {
+      for (const d of getDisplayIngredients(meal.ingredients)) {
+        if (!map.has(d.name)) {
+          map.set(d.name, {
+            unitCost: d.cost / Math.max(1, d.qty),
+            unit: d.unit,
+            costLabel: d.costLabel,
+          });
+        }
+      }
+    }
+    return map;
+  }, [data.masterMenu]);
+
+  const ingredientCatalog = useMemo(
+    () => Array.from(ingredientCatalogMap.keys()).sort((a, b) => a.localeCompare(b)),
+    [ingredientCatalogMap]
+  );
+
+  function loadClientMenuIntoEditor(clientId: string) {
+    const found = activeTargets.find((t) => t.client.id === clientId);
+    if (!found) return;
+    setTodayMealsMap(buildTodayMealsSeed(found.sub));
+    const slots = found.sub.meals.map(
+      (m) => m.meal.toLowerCase() as MealType
+    );
+    if (slots.length > 0) setSelectedSlotKeys(slots);
+  }
+
+  function handleAddIngredientToTodayMeal(slot: MealType) {
+    const mealObj = todayMealsMap[slot];
+    const catalogMeta = ingredientCatalogMap.get(newIngName);
+    const unit: IngredientUnit =
+      catalogMeta?.unit ?? (newIngName.toLowerCase().includes("egg") ? "pcs" : "g");
+    const unitCost = catalogMeta?.unitCost ?? 0.4;
+    const perUnit = getStandardIngredientPerUnit(newIngName, unit);
+    const newIng: ScaledIngredient = {
+      id: `${defaultTodayDay.toLowerCase().slice(0, 3)}-${slot}-today-${Date.now()}`,
+      name: newIngName,
+      qty: 0,
+      scaledQty: unit === "pcs" ? 2 : 50,
+      unit,
+      unitCost,
+      costLabel:
+        catalogMeta?.costLabel ??
+        (unit === "pcs" ? `₹${unitCost}/pc` : `₹${Math.round(unitCost * 100)}/100g`),
+      baseCost: 0,
+      scaledCost: 0,
+      macroRole: "fixed" as MacroRole,
+      proteinPerUnit: perUnit.proteinPerUnit,
+      carbsPerUnit: perUnit.carbsPerUnit,
+      fiberPerUnit: perUnit.fiberPerUnit,
+      fatPerUnit: perUnit.fatPerUnit,
+      caloriesPerUnit: perUnit.caloriesPerUnit,
+      isScaled: true,
+    };
+    setTodayMealsMap((prev) => ({
+      ...prev,
+      [slot]: recalculateEditedMeal(mealObj, [...mealObj.ingredients, newIng]),
+    }));
+    setAddingSlot(null);
+  }
+
+  async function handleSaveTodayMenus() {
+    const targets =
+      applyMode === "single"
+        ? activeTargets.filter((t) => t.client.id === singleClientId)
+        : activeTargets.filter((t) => multiClientIds.includes(t.client.id));
+
+    if (targets.length === 0) {
+      toast.error("Select at least one active client to update.");
+      return;
+    }
+    if (selectedSlotKeys.length === 0) {
+      toast.error("Select at least one meal slot (Breakfast / Lunch / Dinner) to update.");
+      return;
+    }
+
+    const updatedMealsForToday: Partial<Record<MealType, ScaledMeal>> = {};
+    for (const slot of selectedSlotKeys) {
+      updatedMealsForToday[slot] = todayMealsMap[slot];
+    }
+
+    setBusy(true);
+    try {
+      await updateMultipleClientsTodayMenu({
+        targets,
+        todayDay: defaultTodayDay,
+        updatedMealsForToday,
+        allMasterMenu: data.masterMenu,
+      });
+      await qc.invalidateQueries({ queryKey: ["tfb-data"] });
+      toast.success(
+        `Updated today's menu (${defaultTodayDay}) for ${targets.length} client${targets.length > 1 ? "s" : ""} — synced immediately to Clients Website!`
+      );
+      onClose();
+    } catch (e: any) {
+      toast.error(e.message || "Failed to update today's menu");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`Edit Today Menu (${defaultTodayDay} · ${ddmmyyyy(todayISO())})`}
+      subtitle="Updates ONLY today's weekday in Supabase & syncs live to Clients Website stickers (other days remain untouched)"
+      maxWidth="max-w-5xl"
+    >
+      <div className="space-y-4 text-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-muted/40 p-3">
+          <div className="flex gap-1.5">
+            <button
+              type="button"
+              onClick={() => setApplyMode("single")}
+              className={`rounded-xl px-3 py-1.5 text-xs font-bold transition ${
+                applyMode === "single"
+                  ? "bg-primary text-primary-foreground"
+                  : "border bg-card text-muted-foreground"
+              }`}
+            >
+              Single Client
+            </button>
+            <button
+              type="button"
+              onClick={() => setApplyMode("multi")}
+              className={`rounded-xl px-3 py-1.5 text-xs font-bold transition ${
+                applyMode === "multi"
+                  ? "bg-primary text-primary-foreground"
+                  : "border bg-card text-muted-foreground"
+              }`}
+            >
+              Multiple Clients ({multiClientIds.length} selected)
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="font-semibold text-muted-foreground">
+              Meals to sync:
+            </span>
+            {(["breakfast", "lunch", "dinner"] as MealType[]).map((slot) => {
+              const checked = selectedSlotKeys.includes(slot);
+              return (
+                <label
+                  key={slot}
+                  className={`flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 font-semibold ${
+                    checked
+                      ? "border-primary bg-primary/10 text-primary"
+                      : "bg-card text-muted-foreground"
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() =>
+                      setSelectedSlotKeys((prev) =>
+                        prev.includes(slot)
+                          ? prev.filter((x) => x !== slot)
+                          : [...prev, slot]
+                      )
+                    }
+                  />
+                  {MEAL_LABEL_MAP[slot]}
+                </label>
+              );
+            })}
+          </div>
+        </div>
+
+        {activeTargets.length === 0 ? (
+          <div className="rounded-xl border p-6 text-center text-muted-foreground">
+            No active clients with active subscriptions found.
+          </div>
+        ) : (
+          <>
+            {applyMode === "single" ? (
+              <div>
+                <label className="text-xs font-semibold text-muted-foreground">
+                  Select Client (auto-loads today&apos;s menu)
+                </label>
+                <select
+                  value={singleClientId}
+                  onChange={(e) => {
+                    setSingleClientId(e.target.value);
+                    loadClientMenuIntoEditor(e.target.value);
+                  }}
+                  className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm font-semibold"
+                >
+                  {activeTargets.map(({ client, sub }) => (
+                    <option key={client.id} value={client.id}>
+                      {client.code} — {client.name} ({sub.meals.map((m) => m.meal).join(", ")})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <div className="rounded-xl border bg-card p-3">
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-foreground">
+                    Apply To Active Clients ({multiClientIds.length} / {activeTargets.length})
+                  </span>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMultiClientIds(activeTargets.map((t) => t.client.id))
+                      }
+                      className="text-xs font-semibold text-primary hover:underline"
+                    >
+                      Select All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMultiClientIds([])}
+                      className="text-xs font-semibold text-muted-foreground hover:underline"
+                    >
+                      Clear All
+                    </button>
+                  </div>
+                </div>
+                <div className="grid max-h-36 gap-1.5 overflow-y-auto sm:grid-cols-2 lg:grid-cols-3">
+                  {activeTargets.map(({ client, sub }) => {
+                    const checked = multiClientIds.includes(client.id);
+                    return (
+                      <label
+                        key={client.id}
+                        className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs ${
+                          checked ? "border-primary bg-primary/5" : "bg-background"
+                        }`}
+                      >
+                        <span className="flex items-center gap-1.5 truncate font-semibold">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setMultiClientIds((prev) =>
+                                prev.includes(client.id)
+                                  ? prev.filter((id) => id !== client.id)
+                                  : [...prev, client.id]
+                              )
+                            }
+                          />
+                          {client.name}
+                        </span>
+                        <span className="shrink-0 text-[10px] text-muted-foreground">
+                          {sub.meals.map((m) => m.meal[0]).join("/")}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="grid gap-3 md:grid-cols-3">
+              {selectedSlotKeys.map((slot) => {
+                const mealObj = todayMealsMap[slot];
+                const visibleIngs = getDisplayIngredients(mealObj.ingredients);
+                return (
+                  <div
+                    key={slot}
+                    className="space-y-2.5 rounded-xl border bg-muted/20 p-3"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="rounded-lg bg-primary px-2 py-0.5 text-xs font-bold text-primary-foreground">
+                        {MEAL_LABEL_MAP[slot]}
+                      </span>
+                      <span className="text-[11px] font-semibold text-muted-foreground">
+                        {mealObj.scaledMacros.protein}g P ·{" "}
+                        {mealObj.scaledMacros.calories} kcal
+                      </span>
+                    </div>
+
+                    <input
+                      value={mealObj.title}
+                      onChange={(e) =>
+                        setTodayMealsMap((prev) => ({
+                          ...prev,
+                          [slot]: recalculateEditedMeal(
+                            mealObj,
+                            mealObj.ingredients,
+                            e.target.value
+                          ),
+                        }))
+                      }
+                      placeholder="Dish title"
+                      className="w-full rounded-lg border bg-card px-2.5 py-1.5 text-xs font-bold"
+                    />
+
+                    <div className="space-y-1.5">
+                      {visibleIngs.map((d) => {
+                        const ing = d.raw;
+                        const idx = d.sourceIndex;
+                        return (
+                          <div
+                            key={ing.id}
+                            className="flex items-center justify-between gap-1.5 rounded-lg border bg-card px-2 py-1 text-xs"
+                          >
+                            <input
+                              value={d.isIncludedCore ? d.name : ing.name}
+                              disabled={d.isIncludedCore}
+                              onChange={(e) => {
+                                const next = mealObj.ingredients.map((it, i) =>
+                                  i === idx ? { ...it, name: e.target.value } : it
+                                );
+                                setTodayMealsMap((prev) => ({
+                                  ...prev,
+                                  [slot]: recalculateEditedMeal(mealObj, next),
+                                }));
+                              }}
+                              className="min-w-0 flex-1 bg-transparent font-medium focus:outline-none"
+                            />
+                            {!d.isIncludedCore ? (
+                              <div className="flex items-center gap-1">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  value={ing.scaledQty}
+                                  onChange={(e) => {
+                                    const next = mealObj.ingredients.map(
+                                      (it, i) =>
+                                        i === idx
+                                          ? {
+                                              ...it,
+                                              scaledQty: Math.max(
+                                                0,
+                                                Number(e.target.value) || 0
+                                              ),
+                                            }
+                                          : it
+                                    );
+                                    setTodayMealsMap((prev) => ({
+                                      ...prev,
+                                      [slot]: recalculateEditedMeal(
+                                        mealObj,
+                                        next
+                                      ),
+                                    }));
+                                  }}
+                                  className="w-14 rounded border px-1 py-0.5 text-center font-bold text-primary"
+                                />
+                                <span className="text-[10px] text-muted-foreground">
+                                  {d.unit}
+                                </span>
+                              </div>
+                            ) : (
+                              <span className="text-[11px] font-semibold">
+                                {formatIngredientQty(d.qty, d.unit)}
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              disabled={visibleIngs.length <= 1}
+                              onClick={() =>
+                                setTodayMealsMap((prev) => ({
+                                  ...prev,
+                                  [slot]: removeEditedMealIngredient(
+                                    mealObj,
+                                    idx
+                                  ),
+                                }))
+                              }
+                              className="text-rose-500 hover:text-rose-700 disabled:opacity-30"
+                              title="Remove ingredient"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {addingSlot === slot ? (
+                      <div className="flex items-center gap-1 pt-1">
+                        <select
+                          value={newIngName}
+                          onChange={(e) => setNewIngName(e.target.value)}
+                          className="min-w-0 flex-1 rounded-lg border bg-card px-2 py-1 text-xs"
+                        >
+                          {ingredientCatalog.map((item) => (
+                            <option key={item} value={item}>
+                              {item}
+                            </option>
+                          ))}
+                        </select>
+                        <Button
+                          size="sm"
+                          type="button"
+                          onClick={() => handleAddIngredientToTodayMeal(slot)}
+                        >
+                          Add
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          type="button"
+                          onClick={() => setAddingSlot(null)}
+                        >
+                          X
+                        </Button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setAddingSlot(slot)}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline"
+                      >
+                        <Plus className="h-3 w-3" /> Add Ingredient
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        )}
+
+        <div className="flex justify-end gap-2 border-t pt-3">
+          <Button variant="outline" type="button" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            type="button"
+            disabled={busy || activeTargets.length === 0}
+            onClick={handleSaveTodayMenus}
+          >
+            <Check className="h-4 w-4" /> Save &amp; Sync Today Menu
+          </Button>
+        </div>
+      </div>
     </Modal>
   );
 }

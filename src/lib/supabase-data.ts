@@ -26,12 +26,19 @@ import {
   type MealType,
   type MenuIngredient,
 } from "./master-menu";
-import type { ScaledMeal } from "./scaling";
+import {
+  buildManualFixedSixDayMenu,
+  type ScaledMeal,
+} from "./scaling";
 import {
   buildPlanDays,
+  buildSubscriptionPlanDays,
   carryForwardDate,
   computeEndDate,
+  dailyPlannedBoxes,
+  ddmmyyyy,
   endWithCarry,
+  slotBoxCount,
   todayISO,
   type MealLogRecord,
   type MealName,
@@ -131,7 +138,7 @@ export interface SubscriptionRecord {
   end_date: string;
   status: "active" | "converted" | "expired";
   converted_from: string | null;
-  target_macros: Record<string, number>;
+  target_macros: Record<string, any>;
   scaled_menu: ScaledMeal[];
   package_amount: number;
   product_rate: number;
@@ -866,28 +873,41 @@ export async function convertEnquiryToClient(params: {
   deliveryRate: number;
   profitRate: number;
   customAllocation?: CustomAllocationOverride | null;
+  totalBoxesOverride?: number;
   notes?: string;
 }) {
   const { enquiry: enq, settings } = params;
   const endDate = computeEndDate(params.startDate, params.durationDays, params.schedule);
+  const dietPref = String(enq.custom_meal_targets?.dietPreference || "Non-Veg");
 
-  const { data: client, error: cErr } = await supabase
+  const baseClientPayload = {
+    name: enq.name,
+    phone: enq.phone,
+    address: params.address,
+    height_cm: enq.height_cm,
+    weight_kg: enq.weight_kg,
+    goal: enq.goal,
+    activity: enq.activity,
+    lead_source: enq.lead_source,
+    lead_source_detail: enq.lead_source_detail,
+    status: "active",
+    enquiry_id: enq.id,
+  };
+
+  let { data: client, error: cErr } = await supabase
     .from("clients")
-    .insert({
-      name: enq.name,
-      phone: enq.phone,
-      address: params.address,
-      height_cm: enq.height_cm,
-      weight_kg: enq.weight_kg,
-      goal: enq.goal,
-      activity: enq.activity,
-      lead_source: enq.lead_source,
-      lead_source_detail: enq.lead_source_detail,
-      status: "active",
-      enquiry_id: enq.id,
-    })
+    .insert({ ...baseClientPayload, diet_preference: dietPref })
     .select()
     .single();
+  if (cErr && /column .* does not exist|PGRST204/i.test(cErr.message || "")) {
+    const retry = await supabase
+      .from("clients")
+      .insert(baseClientPayload)
+      .select()
+      .single();
+    client = retry.data;
+    cErr = retry.error;
+  }
   if (cErr) throw cErr;
 
   const { data: sub, error: sErr } = await supabase
@@ -909,6 +929,17 @@ export async function convertEnquiryToClient(params: {
         fat: enq.target_fat,
         fiber: enq.target_fiber,
         calories: enq.target_calories,
+        ...(enq.custom_meal_targets?.customerType
+          ? { customerType: enq.custom_meal_targets.customerType }
+          : {}),
+        ...(enq.custom_meal_targets?.proteinPerBox != null
+          ? { proteinPerBox: enq.custom_meal_targets.proteinPerBox }
+          : {}),
+        ...(params.totalBoxesOverride != null
+          ? { totalBoxes: params.totalBoxesOverride }
+          : enq.custom_meal_targets?.totalBoxes != null
+            ? { totalBoxes: enq.custom_meal_targets.totalBoxes }
+            : {}),
       },
       scaled_menu: enq.scaled_menu,
       package_amount: params.totalAmount,
@@ -957,7 +988,10 @@ export async function convertEnquiryToClient(params: {
       .single();
     if (eErr) throw eErr;
 
-    const boxes = params.durationDays * Math.max(1, params.meals.length);
+    const boxes =
+      params.totalBoxesOverride ??
+      enq.custom_meal_targets?.totalBoxes ??
+      params.durationDays * Math.max(1, dailyPlannedBoxes(params.meals));
     const autoSplit = calculatePaymentSplit({
       amountPaid: params.paidAmount,
       totalBoxes: boxes,
@@ -998,7 +1032,186 @@ export async function convertEnquiryToClient(params: {
     `Converted Enquiry to ${params.planType}`,
     "client",
     client.id,
-    `${enq.name} (${params.meals.map((m) => m.meal).join(", ")}) · Paid ₹${params.paidAmount}/₹${params.totalAmount}`
+    `${enq.name} (${params.meals.map((m) => `${m.meal}${slotBoxCount(m) > 1 ? ` x${slotBoxCount(m)}` : ""}`).join(", ")}) · Paid ₹${params.paidAmount}/₹${params.totalAmount}`
+  );
+
+  return client;
+}
+
+export async function createDirectClient(params: {
+  name: string;
+  phone: string;
+  address: string;
+  heightCm: number | null;
+  weightKg: number | null;
+  goal: string;
+  activity: string;
+  leadSource: string;
+  leadSourceDetail: string;
+  dietPreference: string;
+  customerType: "normal" | "box";
+  proteinPerBox?: number;
+  settings: AllocationSettings;
+  planType: "trial" | "package";
+  meals: MealSlot[];
+  schedule: Schedule;
+  durationDays: number;
+  startDate: string;
+  totalBoxesOverride?: number;
+  targetMacros: Record<string, any>;
+  scaledMenu: ScaledMeal[];
+  totalAmount: number;
+  paidAmount: number;
+  method: string;
+  dueDate: string | null;
+  productRate: number;
+  deliveryRate: number;
+  profitRate: number;
+  customAllocation?: CustomAllocationOverride | null;
+  notes?: string;
+}) {
+  const endDate = computeEndDate(
+    params.startDate,
+    params.durationDays,
+    params.schedule
+  );
+
+  const baseClientPayload = {
+    name: params.name,
+    phone: params.phone,
+    address: params.address,
+    height_cm: params.heightCm,
+    weight_kg: params.weightKg,
+    goal: params.goal,
+    activity: params.activity,
+    lead_source: params.leadSource,
+    lead_source_detail: params.leadSourceDetail,
+    status: "active",
+    enquiry_id: null,
+  };
+
+  let { data: client, error: cErr } = await supabase
+    .from("clients")
+    .insert({ ...baseClientPayload, diet_preference: params.dietPreference })
+    .select()
+    .single();
+  if (cErr && /column .* does not exist|PGRST204/i.test(cErr.message || "")) {
+    const retry = await supabase
+      .from("clients")
+      .insert(baseClientPayload)
+      .select()
+      .single();
+    client = retry.data;
+    cErr = retry.error;
+  }
+  if (cErr) throw cErr;
+
+  const totalBoxes =
+    params.totalBoxesOverride ??
+    params.durationDays * Math.max(1, dailyPlannedBoxes(params.meals));
+
+  const { data: sub, error: sErr } = await supabase
+    .from("subscriptions")
+    .insert({
+      client_id: client.id,
+      type: params.planType,
+      goal: params.goal,
+      meals: params.meals,
+      schedule: params.schedule,
+      start_date: params.startDate,
+      duration_days: params.durationDays,
+      base_end_date: endDate,
+      end_date: endDate,
+      status: "active",
+      target_macros: {
+        ...params.targetMacros,
+        customerType: params.customerType,
+        ...(params.proteinPerBox != null ? { proteinPerBox: params.proteinPerBox } : {}),
+        totalBoxes,
+      },
+      scaled_menu: params.scaledMenu,
+      package_amount: params.totalAmount,
+      product_rate: params.productRate,
+      delivery_rate: params.deliveryRate,
+      profit_rate: params.profitRate,
+      notes: params.notes || "",
+    })
+    .select()
+    .single();
+  if (sErr) throw sErr;
+
+  const balance = Math.max(0, round2(params.totalAmount - params.paidAmount));
+  const payDate = todayISO();
+  const { data: pay, error: pErr } = await supabase
+    .from("payments")
+    .insert({
+      client_id: client.id,
+      subscription_id: sub.id,
+      kind: params.planType,
+      total_amount: params.totalAmount,
+      paid_amount: params.paidAmount,
+      balance_amount: balance,
+      balance_due_date: balance > 0 ? params.dueDate : null,
+      method: params.method,
+      payment_date: payDate,
+      status: "active",
+      notes: params.notes || "Direct client entry",
+    })
+    .select()
+    .single();
+  if (pErr) throw pErr;
+
+  if (params.paidAmount > 0) {
+    const { data: entry, error: eErr } = await supabase
+      .from("payment_entries")
+      .insert({
+        payment_id: pay.id,
+        txn_id: pay.txn_id,
+        amount: params.paidAmount,
+        paid_on: payDate,
+        method: params.method,
+        notes: "Direct client initial payment",
+      })
+      .select()
+      .single();
+    if (eErr) throw eErr;
+
+    const autoSplit = calculatePaymentSplit({
+      amountPaid: params.paidAmount,
+      totalBoxes,
+      productRate: params.productRate,
+      deliveryRate: params.deliveryRate,
+      profitRate: params.profitRate,
+      foodOpenPct: params.settings.foodOpenPct,
+      foodReservePct: params.settings.foodReservePct,
+    });
+    const split = resolvePaymentSplit(autoSplit, params.customAllocation);
+
+    const { error: aErr } = await supabase.from("payment_allocations").insert({
+      payment_id: pay.id,
+      payment_entry_id: entry.id,
+      txn_id: pay.txn_id,
+      boxes: totalBoxes,
+      product_amount: split.productAmount,
+      delivery_amount: split.deliveryAmount,
+      profit_amount: split.profitAmount,
+      food_total_amount: split.foodTotalAmount,
+      food_open_amount: split.foodOpenAmount,
+      food_reserve_amount: split.foodReserveAmount,
+      allocation_date: payDate,
+      active: true,
+    });
+    if (aErr) throw aErr;
+  }
+
+  await logAudit(
+    client.id,
+    client.code,
+    "Sales",
+    `Created Direct Client (${params.customerType === "box" ? "Box Type" : "Normal"})`,
+    "client",
+    client.id,
+    `${params.name} (${params.meals.map((m) => `${m.meal}${slotBoxCount(m) > 1 ? ` x${slotBoxCount(m)}` : ""}`).join(", ")}) · Paid ₹${params.paidAmount}/₹${params.totalAmount}`
   );
 
   return client;
@@ -1243,13 +1456,13 @@ export async function markMealStatus(params: {
   logDate: string;
   mealType: MealType;
   status: "delivered" | "skipped" | "rejected";
+  deliveredBoxes?: number;
 }) {
   const { client, sub, logs, logDate, mealType, status } = params;
-  const mealNames: MealName[] = sub.meals.map((m) => m.meal);
-  const days = buildPlanDays(sub.start_date, sub.duration_days, sub.schedule, mealNames, logs);
+  const days = buildSubscriptionPlanDays(sub, logs);
   const day = days.find((d) => d.date === logDate);
   const meal = day?.meals.find((m) => m.mealType === mealType);
-  if (!meal || meal.status !== "upcoming") {
+  if (!meal || meal.plannedBoxes <= 0 || meal.status !== "upcoming") {
     throw new Error("Meal is not in pending/upcoming state on this date.");
   }
 
@@ -1260,6 +1473,8 @@ export async function markMealStatus(params: {
       l.meal_type === mealType &&
       l.status === "scheduled"
   );
+
+  const planned = meal.plannedBoxes;
 
   if (status === "delivered") {
     if (cfPlaceholder) {
@@ -1278,7 +1493,98 @@ export async function markMealStatus(params: {
         is_carry_forward: false,
       });
     }
-    await logAudit(client.id, client.code, "Operations", "Meal Delivered", "meal_log", sub.id, `${logDate} · ${mealType}`);
+
+    const actualDelivered =
+      typeof params.deliveredBoxes === "number"
+        ? Math.max(1, Math.min(planned, Math.round(params.deliveredBoxes)))
+        : planned;
+    const remainder = Math.max(0, planned - actualDelivered);
+
+    const nextCounts = {
+      ...((sub.target_macros?.deliveredCounts as Record<string, number>) || {}),
+    };
+    const nextCfBoxes = {
+      ...((sub.target_macros?.carryForwardBoxes as Record<string, number>) || {}),
+    };
+    const nextCfLinks = {
+      ...((sub.target_macros?.carryForwardLinks as Record<string, string>) || {}),
+    };
+
+    if (actualDelivered < planned) {
+      nextCounts[`${logDate}|${mealType}`] = actualDelivered;
+    } else {
+      delete nextCounts[`${logDate}|${mealType}`];
+    }
+
+    let nextEndDate = sub.end_date;
+    let carriedCfDate: string | null = null;
+    if (remainder > 0) {
+      const existingCfCount = logs.filter(
+        (l) => l.is_carry_forward && l.meal_type === mealType
+      ).length;
+      const cfDate = carryForwardDate(
+        sub.base_end_date,
+        sub.schedule,
+        existingCfCount
+      );
+      carriedCfDate = cfDate;
+      const { data: cfRow } = await supabase
+        .from("meal_logs")
+        .insert({
+          subscription_id: sub.id,
+          client_id: client.id,
+          log_date: cfDate,
+          meal_type: mealType,
+          status: "scheduled",
+          action_type: "skip",
+          is_carry_forward: true,
+        })
+        .select()
+        .single();
+
+      nextCfBoxes[`${cfDate}|${mealType}`] = remainder;
+      nextCfLinks[`${logDate}|${mealType}`] = cfDate;
+      const updatedLogs = cfRow ? [...logs, cfRow as MealLogRecord] : logs;
+      nextEndDate = endWithCarry(sub.base_end_date, updatedLogs);
+    }
+
+    if (
+      typeof params.deliveredBoxes === "number" ||
+      remainder > 0 ||
+      `${logDate}|${mealType}` in
+        ((sub.target_macros?.deliveredCounts as Record<string, number>) || {})
+    ) {
+      await supabase
+        .from("subscriptions")
+        .update({
+          end_date: nextEndDate,
+          target_macros: {
+            ...(sub.target_macros || {}),
+            deliveredCounts: nextCounts,
+            carryForwardBoxes: nextCfBoxes,
+            carryForwardLinks: nextCfLinks,
+          },
+        })
+        .eq("id", sub.id);
+    }
+
+    await logAudit(
+      client.id,
+      client.code,
+      "Operations",
+      "Meal Delivered",
+      "meal_log",
+      sub.id,
+      `${logDate} · ${mealType}${
+        planned > 1 || remainder > 0
+          ? ` (${actualDelivered}/${planned} boxes${
+              remainder > 0 && carriedCfDate
+                ? ` · ${remainder} carried fwd to ${ddmmyyyy(carriedCfDate)}`
+                : ""
+            })`
+          : ""
+      }`
+    );
   } else if (status === "rejected") {
     if (cfPlaceholder) {
       await supabase
@@ -1296,7 +1602,15 @@ export async function markMealStatus(params: {
         is_carry_forward: false,
       });
     }
-    await logAudit(client.id, client.code, "Operations", "Meal Rejected", "meal_log", sub.id, `${logDate} · ${mealType} (no extension)`);
+    await logAudit(
+      client.id,
+      client.code,
+      "Operations",
+      "Meal Rejected",
+      "meal_log",
+      sub.id,
+      `${logDate} · ${mealType} (${planned} boxes, no extension)`
+    );
   } else if (status === "skipped") {
     if (cfPlaceholder) {
       await supabase
@@ -1318,7 +1632,11 @@ export async function markMealStatus(params: {
     const existingCfCount = logs.filter(
       (l) => l.is_carry_forward && l.meal_type === mealType
     ).length;
-    const cfDate = carryForwardDate(sub.base_end_date, sub.schedule, existingCfCount);
+    const cfDate = carryForwardDate(
+      sub.base_end_date,
+      sub.schedule,
+      existingCfCount
+    );
     const { data: cfRow } = await supabase
       .from("meal_logs")
       .insert({
@@ -1333,10 +1651,37 @@ export async function markMealStatus(params: {
       .select()
       .single();
 
+    const nextCfBoxes = {
+      ...((sub.target_macros?.carryForwardBoxes as Record<string, number>) || {}),
+      [`${cfDate}|${mealType}`]: planned,
+    };
+    const nextCfLinks = {
+      ...((sub.target_macros?.carryForwardLinks as Record<string, string>) || {}),
+      [`${logDate}|${mealType}`]: cfDate,
+    };
+
     const updatedLogs = cfRow ? [...logs, cfRow as MealLogRecord] : logs;
     const newEnd = endWithCarry(sub.base_end_date, updatedLogs);
-    await supabase.from("subscriptions").update({ end_date: newEnd }).eq("id", sub.id);
-    await logAudit(client.id, client.code, "Operations", "Meal Skipped", "meal_log", sub.id, `${logDate} · ${mealType} -> ${cfDate}`);
+    await supabase
+      .from("subscriptions")
+      .update({
+        end_date: newEnd,
+        target_macros: {
+          ...(sub.target_macros || {}),
+          carryForwardBoxes: nextCfBoxes,
+          carryForwardLinks: nextCfLinks,
+        },
+      })
+      .eq("id", sub.id);
+    await logAudit(
+      client.id,
+      client.code,
+      "Operations",
+      "Meal Skipped",
+      "meal_log",
+      sub.id,
+      `${logDate} · ${mealType} (${planned} box${planned > 1 ? "es" : ""}) -> ${cfDate}`
+    );
   }
 }
 
@@ -1353,19 +1698,42 @@ export async function unmarkMealStatus(params: {
   );
   if (!target) throw new Error("No tracked meal status found to undo.");
 
-  let removedCfId: string | null = null;
-  if (target.status === "skipped") {
+  const existingLinks =
+    (sub.target_macros?.carryForwardLinks as Record<string, string> | undefined) ||
+    {};
+  const existingCfBoxes =
+    (sub.target_macros?.carryForwardBoxes as Record<string, number> | undefined) ||
+    {};
+  const existingCounts =
+    (sub.target_macros?.deliveredCounts as Record<string, number> | undefined) ||
+    {};
+
+  const linkedCfDate = existingLinks[`${logDate}|${mealType}`];
+  let removedCfRow: MealLogRecord | null = null;
+
+  if (linkedCfDate) {
+    removedCfRow =
+      logs.find(
+        (l) =>
+          l.is_carry_forward &&
+          l.log_date === linkedCfDate &&
+          l.meal_type === mealType
+      ) ?? null;
+  } else if (target.status === "skipped") {
     const cfRows = logs
       .filter((l) => l.is_carry_forward && l.meal_type === mealType)
       .sort((a, b) => b.log_date.localeCompare(a.log_date));
-    const latestCf = cfRows[0];
-    if (latestCf && latestCf.status !== "scheduled") {
-      throw new Error("Undo the extended meal's status first before removing this skip.");
-    }
-    if (latestCf) {
-      removedCfId = latestCf.id;
-      await supabase.from("meal_logs").delete().eq("id", latestCf.id);
-    }
+    removedCfRow = cfRows[0] ?? null;
+  }
+
+  if (removedCfRow && removedCfRow.status !== "scheduled") {
+    throw new Error(
+      `Undo the carried-forward meal on ${ddmmyyyy(removedCfRow.log_date)} first before undoing this entry.`
+    );
+  }
+
+  if (removedCfRow) {
+    await supabase.from("meal_logs").delete().eq("id", removedCfRow.id);
   }
 
   if (target.is_carry_forward) {
@@ -1378,10 +1746,31 @@ export async function unmarkMealStatus(params: {
   }
 
   const remaining = logs.filter(
-    (l) => l.id !== target.id && l.id !== removedCfId
+    (l) => l.id !== target.id && l.id !== removedCfRow?.id
   );
   const newEnd = endWithCarry(sub.base_end_date, remaining);
-  await supabase.from("subscriptions").update({ end_date: newEnd }).eq("id", sub.id);
+
+  const nextCounts = { ...existingCounts };
+  delete nextCounts[`${logDate}|${mealType}`];
+  const nextCfBoxes = { ...existingCfBoxes };
+  if (removedCfRow) {
+    delete nextCfBoxes[`${removedCfRow.log_date}|${mealType}`];
+  }
+  const nextCfLinks = { ...existingLinks };
+  delete nextCfLinks[`${logDate}|${mealType}`];
+
+  await supabase
+    .from("subscriptions")
+    .update({
+      end_date: newEnd,
+      target_macros: {
+        ...(sub.target_macros || {}),
+        deliveredCounts: nextCounts,
+        carryForwardBoxes: nextCfBoxes,
+        carryForwardLinks: nextCfLinks,
+      },
+    })
+    .eq("id", sub.id);
   await logAudit(client.id, client.code, "Operations", "Meal Mark Undone", "meal_log", sub.id, `${logDate} · ${mealType}`);
 }
 
@@ -2419,6 +2808,73 @@ export async function updateClientSubscriptionMenu(params: {
     sub.id,
     `Updated ${scaledMenu.length} meal items in client menu (${client.name})`
   );
+}
+
+export async function updateMultipleClientsTodayMenu(params: {
+  targets: { client: ClientRecord; sub: SubscriptionRecord }[];
+  todayDay: DayOfWeek;
+  updatedMealsForToday: Partial<Record<MealType, ScaledMeal>>;
+  allMasterMenu: MasterMeal[];
+}) {
+  const { targets, todayDay, updatedMealsForToday, allMasterMenu } = params;
+  const mealTypesToApply = Object.keys(updatedMealsForToday) as MealType[];
+  if (mealTypesToApply.length === 0) {
+    throw new Error("No meals modified to update.");
+  }
+
+  let updatedCount = 0;
+  for (const { client, sub } of targets) {
+    const subMealTypes = new Set(
+      sub.meals.map((m) => m.meal.toLowerCase() as MealType)
+    );
+    const applicableTypes = mealTypesToApply.filter((mt) =>
+      subMealTypes.has(mt)
+    );
+    if (applicableTypes.length === 0) continue;
+
+    const baseMenu =
+      sub.scaled_menu && sub.scaled_menu.length > 0
+        ? sub.scaled_menu.map((m) => ({ ...m }))
+        : buildManualFixedSixDayMenu(allMasterMenu);
+
+    let nextMenu = [...baseMenu];
+    for (const mt of applicableTypes) {
+      const replacement = updatedMealsForToday[mt];
+      if (!replacement) continue;
+      const stamped: ScaledMeal = {
+        ...replacement,
+        day: todayDay,
+        meal: mt,
+        mealLabel: replacement.mealLabel,
+      };
+      const idx = nextMenu.findIndex(
+        (m) => m.day === todayDay && m.meal === mt
+      );
+      if (idx >= 0) {
+        nextMenu[idx] = stamped;
+      } else {
+        nextMenu.push(stamped);
+      }
+    }
+
+    const { error } = await supabase
+      .from("subscriptions")
+      .update({ scaled_menu: nextMenu })
+      .eq("id", sub.id);
+    if (error) throw error;
+
+    await logAudit(
+      client.id,
+      client.code,
+      "Sales/Admin",
+      "Edited Today Menu",
+      "subscription",
+      sub.id,
+      `Updated ${todayDay} (${applicableTypes.join(", ")}) menu for ${client.name}`
+    );
+    updatedCount++;
+  }
+  return updatedCount;
 }
 
 export async function adminSetClientPortalPassword(params: {

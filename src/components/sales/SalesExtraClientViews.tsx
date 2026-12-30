@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { Ban, CalendarDays, CircleCheck, Clock, Search } from "lucide-react";
 import { PAYMENT_METHODS, rupee } from "@/lib/finance";
 import {
-  buildPlanDays,
+  buildSubscriptionPlanDays,
   computeEndDate,
   daySummary,
   ddmmyyyy,
@@ -48,13 +48,7 @@ export function SalesTrackingView({
           .filter((s) => s.client_id === c.id && s.status === "active")
           .map((s) => {
             const logs = data.mealLogs.filter((l) => l.subscription_id === s.id);
-            const days = buildPlanDays(
-              s.start_date,
-              s.duration_days,
-              s.schedule,
-              s.meals.map((m) => m.meal),
-              logs
-            );
+            const days = buildSubscriptionPlanDays(s, logs);
             return { c, s, days };
           })
       );

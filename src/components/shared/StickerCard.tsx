@@ -2,6 +2,7 @@ import React from "react";
 import fuelboxLogo from "@/assets/sticker-logo.png";
 import { getDisplayIngredients, type MealType } from "@/lib/master-menu";
 import type { ScaledMeal } from "@/lib/scaling";
+import { slotBoxCount, type MealSlot } from "@/lib/schedule";
 
 export const TFB_STICKER_PHONE = "+91 78100 29931";
 export const TFB_STICKER_TAGLINE = "FUEL YOUR DECISION";
@@ -42,17 +43,48 @@ export function formatStickerIngredientsLine(meal: ScaledMeal): string {
     .join(" · ");
 }
 
+export function expandMenuForPerBoxStickers(
+  scaledMenu: ScaledMeal[],
+  meals?: MealSlot[] | null,
+  mealBoxCounts?: Partial<Record<MealType, number>>
+): { meal: ScaledMeal; boxNumber?: number; boxTotal?: number }[] {
+  const out: { meal: ScaledMeal; boxNumber?: number; boxTotal?: number }[] = [];
+  for (const m of scaledMenu) {
+    const fromSlot = meals?.find((s) => s.meal.toLowerCase() === m.meal);
+    const count =
+      mealBoxCounts?.[m.meal] != null
+        ? Math.max(1, Math.round(Number(mealBoxCounts[m.meal])))
+        : slotBoxCount(fromSlot);
+    if (count <= 1) {
+      out.push({ meal: m });
+    } else {
+      for (let i = 1; i <= count; i++) {
+        out.push({ meal: m, boxNumber: i, boxTotal: count });
+      }
+    }
+  }
+  return out;
+}
+
 export function StickerCard({
   customerName,
   goal,
   meal,
+  boxNumber,
+  boxTotal,
 }: {
   customerName: string;
   phone?: string;
   goal?: string;
   meal: ScaledMeal;
+  boxNumber?: number;
+  boxTotal?: number;
 }) {
   const slotLabel = formatStickerSlotLabel(meal.meal);
+  const slotDisplay =
+    boxTotal && boxTotal > 1 && boxNumber
+      ? `${slotLabel} · BOX ${boxNumber}/${boxTotal}`
+      : slotLabel;
   const goalLabel = formatStickerGoalLabel(goal);
   const ingredientsLine = formatStickerIngredientsLine(meal);
 
@@ -90,7 +122,7 @@ export function StickerCard({
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <span className="text-[11px] font-semibold tracking-[0.18em] text-[#19422c]">
-              {slotLabel}
+              {slotDisplay}
             </span>
             <span
               title="The FuelBox Meal"

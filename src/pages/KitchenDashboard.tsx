@@ -30,7 +30,7 @@ import {
 } from "@/lib/scaling";
 import {
   addDays,
-  buildPlanDays,
+  buildSubscriptionPlanDays,
   dayOfWeekForDate,
   kitchenMealsForDay,
   mealNameToType,
@@ -97,6 +97,7 @@ function KitchenPrepView({ data }: { data: TfbData }) {
       dayNumber: number;
       menuDay: string;
       skipped: boolean;
+      boxCount: number;
       title: string;
       dishes: { name: string; qty: number; unit: "g" | "pcs" | "included" }[];
     }[] = [];
@@ -107,13 +108,7 @@ function KitchenPrepView({ data }: { data: TfbData }) {
         (s) => s.client_id === client.id && s.status === "active"
       )) {
         const logs = data.mealLogs.filter((l) => l.subscription_id === sub.id);
-        const days = buildPlanDays(
-          sub.start_date,
-          sub.duration_days,
-          sub.schedule,
-          sub.meals.map((m) => m.meal),
-          logs
-        );
+        const days = buildSubscriptionPlanDays(sub, logs);
         const day = days.find((d) => d.date === date);
         if (!day) continue;
 
@@ -121,7 +116,9 @@ function KitchenPrepView({ data }: { data: TfbData }) {
 
         for (const m of day.meals) {
           if (!meals.includes(m.mealType)) continue;
+          if (m.plannedBoxes <= 0) continue;
           const skipped = !cookMeals.has(m.meal);
+          const boxCount = m.plannedBoxes;
           const scaled = sub.scaled_menu.find(
             (sm) => sm.day === dayName && sm.meal === m.mealType
           );
@@ -130,12 +127,12 @@ function KitchenPrepView({ data }: { data: TfbData }) {
           const dishes = scaled
             ? scaled.ingredients.map((i: ScaledIngredient) => ({
                 name: i.name,
-                qty: i.scaledQty,
+                qty: i.scaledQty * boxCount,
                 unit: i.unit,
               }))
             : fallback.ingredients.map((i) => ({
                 name: i.name,
-                qty: i.qty,
+                qty: i.qty * boxCount,
                 unit: i.unit,
               }));
 
@@ -146,6 +143,7 @@ function KitchenPrepView({ data }: { data: TfbData }) {
             dayNumber: day.n,
             menuDay: dayName,
             skipped,
+            boxCount,
             title: scaled?.title ?? fallback.title,
             dishes,
           });
@@ -328,7 +326,7 @@ function KitchenPrepView({ data }: { data: TfbData }) {
               Cooking &amp; prep · {fmtDay(date)}
             </p>
             <h2 className="mt-0.5 text-2xl font-bold">
-              {active.length} boxes to pack
+              {active.reduce((s, e) => s + e.boxCount, 0)} boxes to pack
             </h2>
           </div>
           <Package className="h-8 w-8 opacity-70" />
@@ -339,7 +337,10 @@ function KitchenPrepView({ data }: { data: TfbData }) {
               key={m}
               className="rounded-full bg-forest-foreground/15 px-3 py-1 text-xs font-semibold"
             >
-              {MEAL_LABEL_MAP[m]}: {active.filter((e) => e.meal === m).length}
+              {MEAL_LABEL_MAP[m]}:{" "}
+              {active
+                .filter((e) => e.meal === m)
+                .reduce((s, e) => s + e.boxCount, 0)}
             </span>
           ))}
         </div>
@@ -381,6 +382,7 @@ function KitchenPrepView({ data }: { data: TfbData }) {
               <div className="min-w-0">
                 <p className="truncate font-display text-lg font-semibold">
                   {e.client.name}
+                  {e.boxCount > 1 ? ` — ${e.boxCount} boxes` : ""}
                 </p>
                 <p className="mt-0.5 text-xs text-muted-foreground">
                   {MEAL_LABEL_MAP[e.meal]} · Day {e.dayNumber} · {e.menuDay} ({e.title})

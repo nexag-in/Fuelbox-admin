@@ -19,7 +19,7 @@ import { rupee } from "@/lib/finance";
 import type { MealType } from "@/lib/master-menu";
 import {
   addDays,
-  buildPlanDays,
+  buildSubscriptionPlanDays,
   ddmmyyyy,
   todayISO,
   type DayMealStatus,
@@ -83,6 +83,9 @@ function DeliveryStatusView({ data }: { data: TfbData }) {
   const [date, setDate] = useState(todayISO());
   const [q, setQ] = useState("");
   const [busy, setBusy] = useState(false);
+  const [deliveredQtyByRow, setDeliveredQtyByRow] = useState<
+    Record<string, number>
+  >({});
 
   const rows = useMemo(() => {
     const out: {
@@ -93,6 +96,8 @@ function DeliveryStatusView({ data }: { data: TfbData }) {
       time: string;
       status: DayMealStatus;
       carry: boolean;
+      plannedBoxes: number;
+      deliveredBoxes: number;
     }[] = [];
 
     for (const c of data.clients) {
@@ -101,16 +106,11 @@ function DeliveryStatusView({ data }: { data: TfbData }) {
         (sub) => sub.client_id === c.id && sub.status === "active"
       )) {
         const logs = data.mealLogs.filter((l) => l.subscription_id === s.id);
-        const days = buildPlanDays(
-          s.start_date,
-          s.duration_days,
-          s.schedule,
-          s.meals.map((m) => m.meal),
-          logs
-        );
+        const days = buildSubscriptionPlanDays(s, logs);
         const day = days.find((d) => d.date === date);
         if (!day) continue;
         for (const m of day.meals) {
+          if (m.plannedBoxes <= 0) continue;
           const slot = s.meals.find((sl) => sl.meal === m.meal);
           out.push({
             client: c,
@@ -120,6 +120,8 @@ function DeliveryStatusView({ data }: { data: TfbData }) {
             time: slot?.time || "—",
             status: m.status,
             carry: day.carry,
+            plannedBoxes: m.plannedBoxes,
+            deliveredBoxes: m.deliveredBoxes,
           });
         }
       }
@@ -128,11 +130,17 @@ function DeliveryStatusView({ data }: { data: TfbData }) {
   }, [data.clients, data.subscriptions, data.mealLogs, date]);
 
   const summary = {
-    total: rows.length,
-    delivered: rows.filter((r) => r.status === "delivered").length,
-    pending: rows.filter((r) => r.status === "upcoming").length,
-    skipped: rows.filter((r) => r.status === "skipped").length,
-    rejected: rows.filter((r) => r.status === "rejected").length,
+    total: rows.reduce((s, r) => s + r.plannedBoxes, 0),
+    delivered: rows.reduce((s, r) => s + r.deliveredBoxes, 0),
+    pending: rows
+      .filter((r) => r.status === "upcoming")
+      .reduce((s, r) => s + r.plannedBoxes, 0),
+    skipped: rows
+      .filter((r) => r.status === "skipped")
+      .reduce((s, r) => s + r.plannedBoxes, 0),
+    rejected: rows
+      .filter((r) => r.status === "rejected")
+      .reduce((s, r) => s + r.plannedBoxes, 0),
   };
 
   const clients = data.clients.filter(
@@ -145,7 +153,8 @@ function DeliveryStatusView({ data }: { data: TfbData }) {
 
   async function update(
     row: (typeof rows)[number],
-    action: "deliver" | "skip" | "reject" | "undo"
+    action: "deliver" | "skip" | "reject" | "undo",
+    deliveredBoxes?: number
   ) {
     if (busy) return;
     setBusy(true);
@@ -166,6 +175,7 @@ function DeliveryStatusView({ data }: { data: TfbData }) {
           logs,
           logDate: date,
           mealType: row.mealType,
+          deliveredBoxes,
           status:
             action === "deliver"
               ? "delivered"
@@ -286,65 +296,118 @@ function DeliveryStatusView({ data }: { data: TfbData }) {
           <div className="divide-y">
             {rows
               .filter((r) => r.client.id === c.id)
-              .map((row) => (
-                <div
-                  key={`${row.sub.id}-${row.meal}`}
-                  className="space-y-3 py-3"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <p className="font-medium">{row.meal}</p>
-                      <p className="text-xs capitalize text-muted-foreground">
-                        {row.sub.type} · {row.time}
-                        {row.carry ? " · Carried forward" : ""}
-                      </p>
-                    </div>
-                    <span
-                      className={`shrink-0 rounded px-2 py-1 text-xs font-semibold ${COLOR[row.status]}`}
-                    >
-                      {LABEL[row.status]}
-                    </span>
-                  </div>
-
-                  {row.status === "upcoming" ? (
-                    <div className="grid grid-cols-3 gap-2">
-                      <Button
-                        size="sm"
-                        disabled={busy}
-                        onClick={() => update(row, "deliver")}
+              .map((row) => {
+                const rowKey = `${date}|${row.sub.id}|${row.mealType}`;
+                const qtyVal = Math.max(
+                  1,
+                  Math.min(
+                    row.plannedBoxes,
+                    deliveredQtyByRow[rowKey] ?? row.plannedBoxes
+                  )
+                );
+                return (
+                  <div key={rowKey} className="space-y-3 py-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="font-medium">
+                          {row.meal}
+                          {row.plannedBoxes > 1
+                            ? ` (${row.plannedBoxes} boxes)`
+                            : row.carry
+                              ? " (1 box)"
+                              : ""}
+                        </p>
+                        <p className="text-xs capitalize text-muted-foreground">
+                          {row.sub.type} · {row.time}
+                          {row.carry ? " · Carried forward" : ""}
+                        </p>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded px-2 py-1 text-xs font-semibold ${COLOR[row.status]}`}
                       >
-                        <Check className="h-3.5 w-3.5" /> Delivered
-                      </Button>
+                        {row.status === "delivered" &&
+                        row.deliveredBoxes < row.plannedBoxes
+                          ? `${LABEL[row.status]} (${row.deliveredBoxes}/${row.plannedBoxes})`
+                          : row.status === "delivered" && row.plannedBoxes > 1
+                            ? `${LABEL[row.status]} (${row.deliveredBoxes}/${row.plannedBoxes})`
+                            : LABEL[row.status]}
+                      </span>
+                    </div>
+
+                    {row.status === "upcoming" ? (
+                      <div className="space-y-2">
+                        {row.plannedBoxes > 1 && (
+                          <div className="flex items-center justify-between rounded-lg border bg-muted/30 px-3 py-1.5 text-xs">
+                            <span className="font-semibold text-muted-foreground">
+                              Delivered Boxes (of {row.plannedBoxes})
+                            </span>
+                            <input
+                              type="number"
+                              min={1}
+                              max={row.plannedBoxes}
+                              value={qtyVal}
+                              onChange={(e) =>
+                                setDeliveredQtyByRow((prev) => ({
+                                  ...prev,
+                                  [rowKey]: Math.max(
+                                    1,
+                                    Math.min(
+                                      row.plannedBoxes,
+                                      Number(e.target.value) || 1
+                                    )
+                                  ),
+                                }))
+                              }
+                              className="w-16 rounded border bg-card px-2 py-0.5 text-center font-bold text-primary"
+                            />
+                          </div>
+                        )}
+                        <div className="grid grid-cols-3 gap-2">
+                          <Button
+                            size="sm"
+                            disabled={busy}
+                            onClick={() =>
+                              update(
+                                row,
+                                "deliver",
+                                row.plannedBoxes > 1 ? qtyVal : undefined
+                              )
+                            }
+                          >
+                            <Check className="h-3.5 w-3.5" /> Delivered
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={busy}
+                            onClick={() => update(row, "skip")}
+                          >
+                            <Ban className="h-3.5 w-3.5" /> Skip
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            disabled={busy}
+                            onClick={() => update(row, "reject")}
+                          >
+                            <X className="h-3.5 w-3.5" /> Reject
+                          </Button>
+                        </div>
+                      </div>
+                    ) : (
                       <Button
                         size="sm"
                         variant="outline"
                         disabled={busy}
-                        onClick={() => update(row, "skip")}
+                        onClick={() => update(row, "undo")}
                       >
-                        <Ban className="h-3.5 w-3.5" /> Skip
+                        <RotateCcw className="h-3.5 w-3.5" /> Undo{" "}
+                        {LABEL[row.status].toLowerCase()}
                       </Button>
-                      <Button
-                        size="sm"
-                        variant="danger"
-                        disabled={busy}
-                        onClick={() => update(row, "reject")}
-                      >
-                        <X className="h-3.5 w-3.5" /> Reject
-                      </Button>
-                    </div>
-                  ) : (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={busy}
-                      onClick={() => update(row, "undo")}
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" /> Undo{" "}
-                      {LABEL[row.status].toLowerCase()}
-                    </Button>
-                  )}
-                </div>
-              ))}
+                    )}
+                  </div>
+                );
+              })}
           </div>
         </section>
       ))}

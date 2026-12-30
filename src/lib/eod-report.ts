@@ -1,6 +1,11 @@
 import { isProfitLinkedExpenseFor, rupee } from "./finance";
 import type { MealType } from "./master-menu";
-import { addDays, buildPlanDays, ddmmyyyy, type MealName } from "./schedule";
+import {
+  addDays,
+  buildSubscriptionPlanDays,
+  ddmmyyyy,
+  type MealName,
+} from "./schedule";
 import type {
   ClientRecord,
   SubscriptionRecord,
@@ -15,6 +20,8 @@ export interface DailyDeliveryItem {
   time: string;
   status: "delivered" | "upcoming" | "skipped" | "rejected";
   carry: boolean;
+  plannedBoxes: number;
+  deliveredBoxes: number;
 }
 
 export interface ProfitMilestoneStage {
@@ -86,17 +93,12 @@ export function getActiveDeliveriesForDate(
     );
     for (const sub of subs) {
       const subLogs = data.mealLogs.filter((l) => l.subscription_id === sub.id);
-      const days = buildPlanDays(
-        sub.start_date,
-        sub.duration_days,
-        sub.schedule,
-        sub.meals.map((m) => m.meal),
-        subLogs
-      );
+      const days = buildSubscriptionPlanDays(sub, subLogs);
       const day = days.find((d) => d.date === date);
       if (!day) continue;
 
       for (const m of day.meals) {
+        if (m.plannedBoxes <= 0) continue;
         const slot = sub.meals.find((s) => s.meal === m.meal);
         rows.push({
           client,
@@ -106,6 +108,8 @@ export function getActiveDeliveriesForDate(
           time: slot?.time || "—",
           status: m.status,
           carry: day.carry,
+          plannedBoxes: m.plannedBoxes,
+          deliveredBoxes: m.deliveredBoxes,
         });
       }
     }
@@ -139,15 +143,15 @@ export function computeEodSummary(data: TfbData, date: string): EodSummaryResult
   const foodExpenseDone = foodExps.length > 0 || foodNoExpenseMarked;
   const eodUnlocked = allMealsUpdated && foodExpenseDone;
 
-  const deliveredBreakfast = activeDeliveries.filter(
-    (r) => r.mealType === "breakfast" && r.status === "delivered"
-  ).length;
-  const deliveredLunch = activeDeliveries.filter(
-    (r) => r.mealType === "lunch" && r.status === "delivered"
-  ).length;
-  const deliveredDinner = activeDeliveries.filter(
-    (r) => r.mealType === "dinner" && r.status === "delivered"
-  ).length;
+  const deliveredBreakfast = activeDeliveries
+    .filter((r) => r.mealType === "breakfast" && r.status === "delivered")
+    .reduce((sum, r) => sum + r.deliveredBoxes, 0);
+  const deliveredLunch = activeDeliveries
+    .filter((r) => r.mealType === "lunch" && r.status === "delivered")
+    .reduce((sum, r) => sum + r.deliveredBoxes, 0);
+  const deliveredDinner = activeDeliveries
+    .filter((r) => r.mealType === "dinner" && r.status === "delivered")
+    .reduce((sum, r) => sum + r.deliveredBoxes, 0);
   const deliveredTotal = deliveredBreakfast + deliveredLunch + deliveredDinner;
 
   const foodExpenseToday = round2(foodExps.reduce((s, e) => s + e.amount, 0));

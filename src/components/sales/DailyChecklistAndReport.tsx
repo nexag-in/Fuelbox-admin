@@ -37,6 +37,9 @@ export function DailyStatusView({ data }: { data: TfbData }) {
   const [date, setDate] = useState(todayISO());
   const [mealFilter, setMealFilter] = useState<"all" | MealType>("all");
   const [busy, setBusy] = useState(false);
+  const [deliveredQtyByRow, setDeliveredQtyByRow] = useState<
+    Record<string, number>
+  >({});
 
   const summary = useMemo(() => computeEodSummary(data, date), [data, date]);
 
@@ -50,7 +53,8 @@ export function DailyStatusView({ data }: { data: TfbData }) {
 
   async function handleMeal(
     row: (typeof summary.activeDeliveries)[number],
-    action: "delivered" | "skipped" | "rejected" | "undo"
+    action: "delivered" | "skipped" | "rejected" | "undo",
+    deliveredBoxes?: number
   ) {
     setBusy(true);
     try {
@@ -71,6 +75,7 @@ export function DailyStatusView({ data }: { data: TfbData }) {
           logDate: date,
           mealType: row.mealType,
           status: action,
+          deliveredBoxes,
         });
       }
       await qc.invalidateQueries({ queryKey: ["tfb-data"] });
@@ -109,10 +114,12 @@ export function DailyStatusView({ data }: { data: TfbData }) {
             ))}
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs">
-            <Badge variant="neutral">Scheduled: {filteredDeliveries.length}</Badge>
+            <Badge variant="neutral">
+              Scheduled: {filteredDeliveries.reduce((s, r) => s + r.plannedBoxes, 0)}
+            </Badge>
             <Badge variant="green">
               Delivered:{" "}
-              {filteredDeliveries.filter((r) => r.status === "delivered").length}
+              {filteredDeliveries.reduce((s, r) => s + r.deliveredBoxes, 0)}
             </Badge>
             <Badge variant="amber">
               Skipped:{" "}
@@ -164,9 +171,18 @@ export function DailyStatusView({ data }: { data: TfbData }) {
               No active meals scheduled for {ddmmyyyy(date)}.
             </div>
           ) : (
-            filteredDeliveries.map((row) => (
+            filteredDeliveries.map((row) => {
+              const rowKey = `${date}|${row.sub.id}|${row.mealType}`;
+              const qtyVal = Math.max(
+                1,
+                Math.min(
+                  row.plannedBoxes,
+                  deliveredQtyByRow[rowKey] ?? row.plannedBoxes
+                )
+              );
+              return (
               <div
-                key={`${row.sub.id}-${row.mealType}`}
+                key={rowKey}
                 className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
               >
                 <div>
@@ -174,6 +190,11 @@ export function DailyStatusView({ data }: { data: TfbData }) {
                     <span className="font-bold">{row.client.name}</span>
                     <Badge variant="neutral">{row.client.code}</Badge>
                     <Badge variant="blue">{row.meal}</Badge>
+                    {row.plannedBoxes > 1 && (
+                      <Badge variant="amber">
+                        Planned: {row.plannedBoxes} boxes
+                      </Badge>
+                    )}
                     {row.carry && <Badge variant="amber">Carried Forward</Badge>}
                   </div>
                   <div className="mt-0.5 text-xs text-muted-foreground">
@@ -181,13 +202,45 @@ export function DailyStatusView({ data }: { data: TfbData }) {
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   {row.status === "upcoming" ? (
                     <>
+                      {row.plannedBoxes > 1 && (
+                        <div className="flex items-center gap-1 rounded-lg border bg-card px-2 py-1 text-xs">
+                          <span className="text-[11px] text-muted-foreground">
+                            Qty:
+                          </span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={row.plannedBoxes}
+                            value={qtyVal}
+                            onChange={(e) =>
+                              setDeliveredQtyByRow((prev) => ({
+                                ...prev,
+                                [rowKey]: Math.max(
+                                  1,
+                                  Math.min(
+                                    row.plannedBoxes,
+                                    Number(e.target.value) || 1
+                                  )
+                                ),
+                              }))
+                            }
+                            className="w-12 text-center font-bold text-primary focus:outline-none"
+                          />
+                        </div>
+                      )}
                       <Button
                         size="sm"
                         disabled={busy}
-                        onClick={() => handleMeal(row, "delivered")}
+                        onClick={() =>
+                          handleMeal(
+                            row,
+                            "delivered",
+                            row.plannedBoxes > 1 ? qtyVal : undefined
+                          )
+                        }
                       >
                         <Check className="h-3.5 w-3.5" /> Delivered
                       </Button>
@@ -219,7 +272,9 @@ export function DailyStatusView({ data }: { data: TfbData }) {
                               : "red"
                         }
                       >
-                        {row.status.toUpperCase()}
+                        {row.status === "delivered" && row.plannedBoxes > 1
+                          ? `DELIVERED (${row.deliveredBoxes}/${row.plannedBoxes})`
+                          : row.status.toUpperCase()}
                       </Badge>
                       <Button
                         size="sm"
@@ -233,7 +288,8 @@ export function DailyStatusView({ data }: { data: TfbData }) {
                   )}
                 </div>
               </div>
-            ))
+              );
+            })
           )}
         </div>
       </Card>

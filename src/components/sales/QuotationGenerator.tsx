@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
 import {
   Calculator,
@@ -13,14 +14,19 @@ import {
   FileText,
   Flame,
   Minus,
+  Package,
   Plus,
   RotateCcw,
+  Save,
   Sparkles,
   Tag,
   Trash2,
+  UserCheck,
+  X,
 } from "lucide-react";
 import {
   calculatePaymentSplit,
+  PAYMENT_METHODS,
   rupee,
   type CustomAllocationOverride,
 } from "@/lib/finance";
@@ -28,7 +34,10 @@ import {
   EditableAllocationPreview,
   sumAllocation,
 } from "@/components/shared/EditableAllocationPreview";
-import { StickerCard } from "@/components/shared/StickerCard";
+import {
+  expandMenuForPerBoxStickers,
+  StickerCard,
+} from "@/components/shared/StickerCard";
 import {
   DAYS_OF_WEEK,
   getDisplayIngredients,
@@ -43,6 +52,7 @@ import {
 import {
   ACTIVITY_OPTIONS,
   adaptMenuForDiet,
+  buildManualFixedSixDayMenu,
   buildScaledSixDayMenu,
   calculateOneMonthWeightProjection,
   calculateScaledPricing,
@@ -64,8 +74,23 @@ import {
   type ScaledMeal,
   type TargetMacrosInput,
 } from "@/lib/scaling";
-import { DEFAULT_MEAL_SLOTS, type MealSlot, type Schedule } from "@/lib/schedule";
-import { createEnquiry, type TfbData } from "@/lib/supabase-data";
+import {
+  addDays,
+  allocateTotalBoxesBySlot,
+  computeEndDate,
+  ddmmyyyy,
+  DEFAULT_MEAL_SLOTS,
+  todayISO,
+  type MealName,
+  type MealSlot,
+  type Schedule,
+} from "@/lib/schedule";
+import {
+  createDirectClient,
+  createEnquiry,
+  updateEnquiry,
+  type TfbData,
+} from "@/lib/supabase-data";
 import { Badge, Button, Card } from "../ui";
 
 const LEAD_SOURCES = [
@@ -76,32 +101,125 @@ const LEAD_SOURCES = [
   "Reference",
 ] as const;
 
+const DRAFT_STORAGE_KEY = "tfb_new_client_enquiry_draft_v1";
+
+interface NewLeadDraftState {
+  entryMode?: "enquiry" | "direct";
+  customerType?: "normal" | "box";
+  name?: string;
+  phone?: string;
+  location?: string;
+  address?: string;
+  heightCm?: number;
+  weightKg?: number;
+  ageInput?: string;
+  gender?: Gender;
+  goal?: Goal;
+  dietPreference?: DietPreference;
+  activity?: ActivityLevel;
+  leadSource?: string;
+  leadSourceDetail?: string;
+  manualMacros?: TargetMacrosInput | null;
+  selectedMeals?: MealType[];
+  mealTimes?: Record<MealType, string>;
+  mealBoxCounts?: Record<MealType, number>;
+  customizeSplit?: boolean;
+  customMealTargets?: Partial<Record<MealType, Partial<TargetMacrosInput>>>;
+  planType?: "trial" | "package";
+  trialDays?: number;
+  boxSchedule?: Schedule;
+  startDate?: string;
+  totalBoxesInput?: number;
+  proteinPerBox?: number;
+  productPerBox?: number;
+  deliveryPerBox?: number;
+  profitPerBoxOverride?: number | null;
+  discountType?: "none" | "percent" | "flat";
+  discountValue?: number;
+  directMenuCalculated?: boolean;
+  directSaveToClient?: boolean;
+  directPaidAmount?: number | null;
+  directPaymentMethod?: string;
+  directDueDate?: string;
+  editableOverallTotal?: number | null;
+  editedMealsByKey?: Record<string, ScaledMeal>;
+  customAllocation?: CustomAllocationOverride | null;
+}
+
+function loadDraftFromSession(): NewLeadDraftState | null {
+  try {
+    const raw = sessionStorage.getItem(DRAFT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 export function QuotationGenerator({
   data,
   onSaved,
+  onDirectSaved,
 }: {
   data: TfbData;
   onSaved?: () => void;
+  onDirectSaved?: (clientId: string) => void;
 }) {
   const qc = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const editEnquiryId = searchParams.get("editEnquiry");
+  const editingEnquiryRecord = useMemo(
+    () =>
+      editEnquiryId
+        ? data.enquiries.find((e) => e.id === editEnquiryId) ?? null
+        : null,
+    [editEnquiryId, data.enquiries]
+  );
+
+  const [initialDraft] = useState<NewLeadDraftState | null>(() =>
+    editEnquiryId ? null : loadDraftFromSession()
+  );
+
   const [busy, setBusy] = useState(false);
+  const [entryMode, setEntryMode] = useState<"enquiry" | "direct">(
+    initialDraft?.entryMode ?? "enquiry"
+  );
+  const [customerType, setCustomerType] = useState<"normal" | "box">(
+    initialDraft?.customerType ?? "normal"
+  );
 
   // Lead & Body Metrics
-  const [name, setName] = useState("");
-  const [phone, setPhone] = useState("");
-  const [location, setLocation] = useState("");
-  const [address, setAddress] = useState("");
-  const [heightCm, setHeightCm] = useState<number>(170);
-  const [weightKg, setWeightKg] = useState<number>(72);
-  const [ageInput, setAgeInput] = useState<string>("");
-  const [gender, setGender] = useState<Gender>("Male");
-  const [goal, setGoal] = useState<Goal>("Weight Loss");
-  const [dietPreference, setDietPreference] = useState<DietPreference>("Non-Veg");
-  const [activity, setActivity] = useState<ActivityLevel>(
-    "Gym / Moderately Active (3–5 days/wk)"
+  const [name, setName] = useState(initialDraft?.name ?? "");
+  const [phone, setPhone] = useState(
+    (initialDraft?.phone ?? "").replace(/\D/g, "").slice(0, 10)
   );
-  const [leadSource, setLeadSource] = useState<string>("Direct TFB Website");
-  const [leadSourceDetail, setLeadSourceDetail] = useState("");
+  const [phoneError, setPhoneError] = useState("");
+  const [location, setLocation] = useState(initialDraft?.location ?? "");
+  const [address, setAddress] = useState(initialDraft?.address ?? "");
+  const [heightCm, setHeightCm] = useState<number>(
+    initialDraft?.heightCm ?? 170
+  );
+  const [weightKg, setWeightKg] = useState<number>(
+    initialDraft?.weightKg ?? 72
+  );
+  const [ageInput, setAgeInput] = useState<string>(
+    initialDraft?.ageInput ?? ""
+  );
+  const [gender, setGender] = useState<Gender>(initialDraft?.gender ?? "Male");
+  const [goal, setGoal] = useState<Goal>(initialDraft?.goal ?? "Weight Loss");
+  const [dietPreference, setDietPreference] = useState<DietPreference>(
+    initialDraft?.dietPreference ?? "Non-Veg"
+  );
+  const [activity, setActivity] = useState<ActivityLevel>(
+    initialDraft?.activity ?? "Gym / Moderately Active (3–5 days/wk)"
+  );
+  const [leadSource, setLeadSource] = useState<string>(
+    initialDraft?.leadSource ?? "Direct TFB Website"
+  );
+  const [leadSourceDetail, setLeadSourceDetail] = useState(
+    initialDraft?.leadSourceDetail ?? ""
+  );
 
   const effectiveAge = ageInput.trim() ? Number(ageInput) || 25 : 25;
 
@@ -128,7 +246,9 @@ export function QuotationGenerator({
     }),
     [scientific]
   );
-  const [manualMacros, setManualMacros] = useState<TargetMacrosInput | null>(null);
+  const [manualMacros, setManualMacros] = useState<TargetMacrosInput | null>(
+    initialDraft?.manualMacros ?? null
+  );
   const dailyTargets = manualMacros ?? autoMacros;
 
   const weightProjection = useMemo(
@@ -142,68 +262,440 @@ export function QuotationGenerator({
     [dailyTargets.calories, scientific.tdee, goal]
   );
 
-  // Meal Selection & Customize Toggle
-  const [selectedMeals, setSelectedMeals] = useState<MealType[]>([
-    "breakfast",
-    "lunch",
-    "dinner",
-  ]);
-  const [mealTimes, setMealTimes] = useState<Record<MealType, string>>({
-    breakfast: DEFAULT_MEAL_SLOTS.Breakfast,
-    lunch: DEFAULT_MEAL_SLOTS.Lunch,
-    dinner: DEFAULT_MEAL_SLOTS.Dinner,
-  });
-  const [customizeSplit, setCustomizeSplit] = useState(false);
+  // Meal Selection, Box Counts & Customize Toggle
+  const [selectedMeals, setSelectedMeals] = useState<MealType[]>(
+    initialDraft?.selectedMeals?.length
+      ? initialDraft.selectedMeals
+      : ["breakfast", "lunch", "dinner"]
+  );
+  const [mealTimes, setMealTimes] = useState<Record<MealType, string>>(
+    initialDraft?.mealTimes ?? {
+      breakfast: DEFAULT_MEAL_SLOTS.Breakfast,
+      lunch: DEFAULT_MEAL_SLOTS.Lunch,
+      dinner: DEFAULT_MEAL_SLOTS.Dinner,
+    }
+  );
+  const [mealBoxCounts, setMealBoxCounts] = useState<Record<MealType, number>>(
+    initialDraft?.mealBoxCounts ?? {
+      breakfast: 1,
+      lunch: 1,
+      dinner: 1,
+    }
+  );
+  const [customizeSplit, setCustomizeSplit] = useState(
+    initialDraft?.customizeSplit ?? false
+  );
   const [customMealTargets, setCustomMealTargets] = useState<
     Partial<Record<MealType, Partial<TargetMacrosInput>>>
-  >({});
+  >(initialDraft?.customMealTargets ?? {});
 
-  // Plan & Trial Days (22 Days Mon-Fri and 26 Days Mon-Sat calculated automatically alongside Trial Days)
-  const [planType, setPlanType] = useState<"trial" | "package">("package");
-  const [trialDays, setTrialDays] = useState<number>(6);
-  const durationDays = planType === "trial" ? trialDays : 26;
+  // Plan & Box-Type / Trial Days
+  const [planType, setPlanType] = useState<"trial" | "package">(
+    initialDraft?.planType ?? "package"
+  );
+  const [trialDays, setTrialDays] = useState<number>(
+    initialDraft?.trialDays ?? 6
+  );
+  const [boxSchedule, setBoxSchedule] = useState<Schedule>(
+    initialDraft?.boxSchedule ?? "mon_to_sat"
+  );
+  const [startDate, setStartDate] = useState<string>(
+    initialDraft?.startDate ?? todayISO()
+  );
+  const [totalBoxesInput, setTotalBoxesInput] = useState<number>(
+    initialDraft?.totalBoxesInput ?? 26
+  );
+  const [proteinPerBox, setProteinPerBox] = useState<number>(
+    initialDraft?.proteinPerBox ?? 0
+  );
+
+  const dailyBoxes = useMemo(
+    () =>
+      customerType === "box"
+        ? selectedMeals.reduce(
+            (sum, m) => sum + Math.max(1, Math.round(mealBoxCounts[m] || 1)),
+            0
+          )
+        : selectedMeals.length,
+    [customerType, selectedMeals, mealBoxCounts]
+  );
+
+  const effectivePlanType: "trial" | "package" =
+    customerType === "box" ? "package" : planType;
+  const durationDays =
+    customerType === "box"
+      ? Math.max(
+          1,
+          Math.ceil(
+            Math.max(dailyBoxes, totalBoxesInput || dailyBoxes) /
+              Math.max(1, dailyBoxes)
+          )
+        )
+      : effectivePlanType === "trial"
+        ? trialDays
+        : 26;
   const schedule: Schedule =
-    planType === "trial" && trialDays <= 5 ? "mon_to_fri" : "mon_to_sat";
+    customerType === "box"
+      ? boxSchedule
+      : effectivePlanType === "trial" && trialDays <= 5
+        ? "mon_to_fri"
+        : "mon_to_sat";
+  const boxEndDate = useMemo(
+    () => computeEndDate(startDate, durationDays, schedule),
+    [startDate, durationDays, schedule]
+  );
+
+  // Direct Mode & Editable Overall Amount States
+  const [directMenuCalculated, setDirectMenuCalculated] = useState<boolean>(
+    initialDraft?.directMenuCalculated ?? false
+  );
+  const [directSaveToClient, setDirectSaveToClient] = useState<boolean>(
+    initialDraft?.directSaveToClient ?? false
+  );
+  const [directPaidAmount, setDirectPaidAmount] = useState<number | null>(
+    initialDraft?.directPaidAmount ?? null
+  );
+  const [directPaymentMethod, setDirectPaymentMethod] = useState<string>(
+    initialDraft?.directPaymentMethod ?? "UPI"
+  );
+  const [directDueDate, setDirectDueDate] = useState<string>(
+    initialDraft?.directDueDate ?? addDays(todayISO(), 5)
+  );
+  const [editableOverallTotal, setEditableOverallTotal] = useState<
+    number | null
+  >(initialDraft?.editableOverallTotal ?? null);
 
   // Internal Pricing Controls (hidden from client view)
   const [productPerBox, setProductPerBox] = useState<number>(
-    data.settings.productPerBox
+    initialDraft?.productPerBox ?? data.settings.productPerBox
   );
   const [deliveryPerBox, setDeliveryPerBox] = useState<number>(
-    data.settings.deliveryPerBox
+    initialDraft?.deliveryPerBox ?? data.settings.deliveryPerBox
   );
   const [profitPerBoxOverride, setProfitPerBoxOverride] = useState<number | null>(
-    null
+    initialDraft?.profitPerBoxOverride ?? null
   );
   const profitPerBox = profitPerBoxOverride ?? 100;
 
   const [discountType, setDiscountType] = useState<"none" | "percent" | "flat">(
-    "none"
+    initialDraft?.discountType ?? "none"
   );
-  const [discountValue, setDiscountValue] = useState<number>(0);
+  const [discountValue, setDiscountValue] = useState<number>(
+    initialDraft?.discountValue ?? 0
+  );
 
-  const [showPreview, setShowPreview] = useState(false);
+  const [showPreview, setShowPreview] = useState(
+    Boolean(editEnquiryId || initialDraft?.editedMealsByKey)
+  );
   const [previewMode, setPreviewMode] = useState<"client" | "internal" | "stickers">(
     "client"
   );
   const [customAllocation, setCustomAllocation] =
-    useState<CustomAllocationOverride | null>(null);
+    useState<CustomAllocationOverride | null>(
+      initialDraft?.customAllocation ?? null
+    );
   const [expandedDetailDays, setExpandedDetailDays] = useState<
     Record<string, boolean>
   >({});
   const [editedMealsByKey, setEditedMealsByKey] = useState<
     Record<string, ScaledMeal>
-  >({});
+  >(initialDraft?.editedMealsByKey ?? {});
   const [addingToMealKey, setAddingToMealKey] = useState<string | null>(null);
   const [newIngSelection, setNewIngSelection] = useState<string>("Egg");
   const [editingMenuKey, setEditingMenuKey] = useState<string | null>(null);
 
-  function handleGenerateMealPlan() {
+  const skipAutoMenuResetRef = useRef<boolean>(
+    Boolean(
+      editEnquiryId ||
+        (initialDraft?.editedMealsByKey &&
+          Object.keys(initialDraft.editedMealsByKey).length > 0)
+    )
+  );
+  const loadedEditIdRef = useRef<string | null>(null);
+
+  function resetAllFormFields() {
+    try {
+      sessionStorage.removeItem(DRAFT_STORAGE_KEY);
+    } catch {
+      // ignore storage errors
+    }
+    skipAutoMenuResetRef.current = false;
+    setEntryMode("enquiry");
+    setCustomerType("normal");
+    setName("");
+    setPhone("");
+    setPhoneError("");
+    setLocation("");
+    setAddress("");
+    setHeightCm(170);
+    setWeightKg(72);
+    setAgeInput("");
+    setGender("Male");
+    setGoal("Weight Loss");
+    setDietPreference("Non-Veg");
+    setActivity("Gym / Moderately Active (3–5 days/wk)");
+    setLeadSource("Direct TFB Website");
+    setLeadSourceDetail("");
+    setManualMacros(null);
+    setSelectedMeals(["breakfast", "lunch", "dinner"]);
+    setMealTimes({
+      breakfast: DEFAULT_MEAL_SLOTS.Breakfast,
+      lunch: DEFAULT_MEAL_SLOTS.Lunch,
+      dinner: DEFAULT_MEAL_SLOTS.Dinner,
+    });
+    setMealBoxCounts({ breakfast: 1, lunch: 1, dinner: 1 });
+    setCustomizeSplit(false);
+    setCustomMealTargets({});
+    setPlanType("package");
+    setTrialDays(6);
+    setBoxSchedule("mon_to_sat");
+    setStartDate(todayISO());
+    setTotalBoxesInput(26);
+    setProteinPerBox(0);
+    setDirectMenuCalculated(false);
+    setDirectSaveToClient(false);
+    setDirectPaidAmount(null);
+    setDirectPaymentMethod("UPI");
+    setDirectDueDate(addDays(todayISO(), 5));
+    setEditableOverallTotal(null);
+    setProductPerBox(data.settings.productPerBox);
+    setDeliveryPerBox(data.settings.deliveryPerBox);
+    setProfitPerBoxOverride(null);
+    setDiscountType("none");
+    setDiscountValue(0);
     setEditedMealsByKey({});
     setEditingMenuKey(null);
     setCustomAllocation(null);
+    setShowPreview(false);
+  }
+
+  // Load existing enquiry when navigated via ?editEnquiry=<id>
+  useEffect(() => {
+    if (!editingEnquiryRecord) {
+      loadedEditIdRef.current = null;
+      return;
+    }
+    if (loadedEditIdRef.current === editingEnquiryRecord.id) return;
+    loadedEditIdRef.current = editingEnquiryRecord.id;
+    skipAutoMenuResetRef.current = true;
+
+    const cTargets = editingEnquiryRecord.custom_meal_targets || {};
+    const nextCustType: "normal" | "box" =
+      cTargets.customerType === "box" ? "box" : "normal";
+    setEntryMode("enquiry");
+    setCustomerType(nextCustType);
+    setName(editingEnquiryRecord.name || "");
+    setPhone(
+      String(editingEnquiryRecord.phone || "")
+        .replace(/\D/g, "")
+        .slice(0, 10)
+    );
+    setPhoneError("");
+    setLocation(String(cTargets.location || ""));
+    setAddress(editingEnquiryRecord.address || "");
+    setHeightCm(
+      editingEnquiryRecord.height_cm ?? (nextCustType === "box" ? 0 : 170)
+    );
+    setWeightKg(
+      editingEnquiryRecord.weight_kg ?? (nextCustType === "box" ? 0 : 72)
+    );
+    setGoal((editingEnquiryRecord.goal as Goal) || "Weight Loss");
+    setDietPreference(
+      (cTargets.dietPreference as DietPreference) || "Non-Veg"
+    );
+    setActivity(
+      (editingEnquiryRecord.activity as ActivityLevel) ||
+        "Gym / Moderately Active (3–5 days/wk)"
+    );
+    setLeadSource(editingEnquiryRecord.lead_source || "Direct TFB Website");
+    setLeadSourceDetail(editingEnquiryRecord.lead_source_detail || "");
+
+    const parsedMeals: MealType[] =
+      editingEnquiryRecord.meals && editingEnquiryRecord.meals.length > 0
+        ? editingEnquiryRecord.meals.map(
+            (m) => m.meal.toLowerCase() as MealType
+          )
+        : ["breakfast", "lunch", "dinner"];
+    setSelectedMeals(parsedMeals);
+
+    const nextTimes: Record<MealType, string> = {
+      breakfast: DEFAULT_MEAL_SLOTS.Breakfast,
+      lunch: DEFAULT_MEAL_SLOTS.Lunch,
+      dinner: DEFAULT_MEAL_SLOTS.Dinner,
+    };
+    const nextCounts: Record<MealType, number> = {
+      breakfast: 1,
+      lunch: 1,
+      dinner: 1,
+    };
+    for (const sl of editingEnquiryRecord.meals || []) {
+      const k = sl.meal.toLowerCase() as MealType;
+      nextTimes[k] = sl.time || nextTimes[k];
+      nextCounts[k] = Math.max(1, Math.round(sl.boxes || 1));
+    }
+    setMealTimes(nextTimes);
+    setMealBoxCounts(nextCounts);
+
+    setManualMacros({
+      protein: editingEnquiryRecord.target_protein || 0,
+      carbs: editingEnquiryRecord.target_carbs || 0,
+      fat: editingEnquiryRecord.target_fat || 0,
+      fiber: editingEnquiryRecord.target_fiber || 0,
+      calories: editingEnquiryRecord.target_calories || 0,
+    });
+    setCustomizeSplit(editingEnquiryRecord.split_mode === "custom");
+    setCustomMealTargets({
+      ...(cTargets.breakfast ? { breakfast: cTargets.breakfast } : {}),
+      ...(cTargets.lunch ? { lunch: cTargets.lunch } : {}),
+      ...(cTargets.dinner ? { dinner: cTargets.dinner } : {}),
+    });
+    setPlanType(
+      nextCustType === "box" ? "package" : editingEnquiryRecord.plan_type
+    );
+    setTrialDays(editingEnquiryRecord.duration_days || 6);
+    setBoxSchedule(editingEnquiryRecord.schedule || "mon_to_sat");
+    const loadedDaily = parsedMeals.reduce(
+      (s, m) => s + (nextCustType === "box" ? nextCounts[m] : 1),
+      0
+    );
+    setTotalBoxesInput(
+      Number(cTargets.totalBoxes) ||
+        editingEnquiryRecord.duration_days * Math.max(1, loadedDaily)
+    );
+    setProteinPerBox(Number(cTargets.proteinPerBox) || 0);
+    setProductPerBox(
+      editingEnquiryRecord.product_cost_per_box ?? data.settings.productPerBox
+    );
+    setDeliveryPerBox(
+      editingEnquiryRecord.delivery_cost_per_box ?? data.settings.deliveryPerBox
+    );
+    setProfitPerBoxOverride(editingEnquiryRecord.profit_per_box ?? 100);
+    setDiscountType(editingEnquiryRecord.discount_type || "none");
+    setDiscountValue(editingEnquiryRecord.discount_value || 0);
+    setCustomAllocation(cTargets.customAllocation ?? null);
+    setEditableOverallTotal(null);
+
+    const mealMap: Record<string, ScaledMeal> = {};
+    for (const m of editingEnquiryRecord.scaled_menu || []) {
+      mealMap[`${m.day}:${m.meal}`] = m;
+    }
+    setEditedMealsByKey(mealMap);
+    setShowPreview(true);
+  }, [editingEnquiryRecord, data.settings.productPerBox, data.settings.deliveryPerBox]);
+
+  // Persist draft across tab switches when creating a new Lead/Direct entry
+  useEffect(() => {
+    if (editEnquiryId) return;
+    const draft: NewLeadDraftState = {
+      entryMode,
+      customerType,
+      name,
+      phone,
+      location,
+      address,
+      heightCm,
+      weightKg,
+      ageInput,
+      gender,
+      goal,
+      dietPreference,
+      activity,
+      leadSource,
+      leadSourceDetail,
+      manualMacros,
+      selectedMeals,
+      mealTimes,
+      mealBoxCounts,
+      customizeSplit,
+      customMealTargets,
+      planType,
+      trialDays,
+      boxSchedule,
+      startDate,
+      totalBoxesInput,
+      proteinPerBox,
+      productPerBox,
+      deliveryPerBox,
+      profitPerBoxOverride,
+      discountType,
+      discountValue,
+      directMenuCalculated,
+      directSaveToClient,
+      directPaidAmount,
+      directPaymentMethod,
+      directDueDate,
+      editableOverallTotal,
+      editedMealsByKey,
+      customAllocation,
+    };
+    try {
+      sessionStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(draft));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [
+    editEnquiryId,
+    entryMode,
+    customerType,
+    name,
+    phone,
+    location,
+    address,
+    heightCm,
+    weightKg,
+    ageInput,
+    gender,
+    goal,
+    dietPreference,
+    activity,
+    leadSource,
+    leadSourceDetail,
+    manualMacros,
+    selectedMeals,
+    mealTimes,
+    mealBoxCounts,
+    customizeSplit,
+    customMealTargets,
+    planType,
+    trialDays,
+    boxSchedule,
+    startDate,
+    totalBoxesInput,
+    proteinPerBox,
+    productPerBox,
+    deliveryPerBox,
+    profitPerBoxOverride,
+    discountType,
+    discountValue,
+    directMenuCalculated,
+    directSaveToClient,
+    directPaidAmount,
+    directPaymentMethod,
+    directDueDate,
+    editableOverallTotal,
+    editedMealsByKey,
+    customAllocation,
+  ]);
+
+  function handleGenerateMealPlan() {
+    skipAutoMenuResetRef.current = false;
+    setEditedMealsByKey({});
+    setEditingMenuKey(null);
+    setCustomAllocation(null);
+    setEditableOverallTotal(null);
     setShowPreview(true);
     toast.success("6-Day Meal Plan generated with current Step 2 targets!");
+  }
+
+  function handleCalculateAndChangeDirectMenu() {
+    skipAutoMenuResetRef.current = false;
+    setDirectMenuCalculated(true);
+    setEditedMealsByKey({});
+    setEditingMenuKey(null);
+    setCustomAllocation(null);
+    setEditableOverallTotal(null);
+    setShowPreview(true);
+    toast.success("Calculated nutrition targets & updated 6-day menu!");
   }
 
   const perMealTargets = useMemo(
@@ -217,23 +709,70 @@ export function QuotationGenerator({
     [selectedMeals, dailyTargets, customizeSplit, customMealTargets]
   );
 
-  const autoAllMealsMenu = useMemo(
-    () =>
-      buildScaledSixDayMenu(
-        {
-          selectedMeals,
-          dailyTarget: dailyTargets,
-          customize: customizeSplit,
-          goal,
-          dietPreference,
-          customTargets: customMealTargets,
-        },
-        data.masterMenu
-      ),
-    [selectedMeals, dailyTargets, customizeSplit, goal, dietPreference, customMealTargets, data.masterMenu]
-  );
+  const hasBoxMacroTarget =
+    customerType === "box" &&
+    (dailyTargets.protein > 0 ||
+      dailyTargets.carbs > 0 ||
+      dailyTargets.fat > 0 ||
+      dailyTargets.fiber > 0 ||
+      dailyTargets.calories > 0);
+
+  const autoAllMealsMenu = useMemo(() => {
+    if (customerType === "box") {
+      if (hasBoxMacroTarget) {
+        return buildScaledSixDayMenu(
+          {
+            selectedMeals,
+            dailyTarget: dailyTargets,
+            customize: customizeSplit,
+            goal,
+            dietPreference,
+            customTargets: customMealTargets,
+          },
+          data.masterMenu
+        );
+      }
+      return buildManualFixedSixDayMenu(
+        adaptMenuForDiet(data.masterMenu, dietPreference)
+      );
+    }
+
+    if (entryMode === "direct" && !directMenuCalculated) {
+      return buildManualFixedSixDayMenu(
+        adaptMenuForDiet(data.masterMenu, dietPreference)
+      );
+    }
+
+    return buildScaledSixDayMenu(
+      {
+        selectedMeals,
+        dailyTarget: dailyTargets,
+        customize: customizeSplit,
+        goal,
+        dietPreference,
+        customTargets: customMealTargets,
+      },
+      data.masterMenu
+    );
+  }, [
+    customerType,
+    hasBoxMacroTarget,
+    entryMode,
+    directMenuCalculated,
+    selectedMeals,
+    dailyTargets,
+    customizeSplit,
+    goal,
+    dietPreference,
+    customMealTargets,
+    data.masterMenu,
+  ]);
 
   useEffect(() => {
+    if (skipAutoMenuResetRef.current) {
+      skipAutoMenuResetRef.current = false;
+      return;
+    }
     setEditedMealsByKey({});
     setEditingMenuKey(null);
   }, [autoAllMealsMenu]);
@@ -274,6 +813,18 @@ export function QuotationGenerator({
       (x): x is { mealObj: ScaledMeal; isSelected: boolean } => Boolean(x)
     );
   }, [data.masterMenu, dietPreference, scaledMenu, perMealTargets, goal, customizeSplit]);
+
+  const activeBoxCountsParam = useMemo(
+    () => (customerType === "box" ? mealBoxCounts : undefined),
+    [customerType, mealBoxCounts]
+  );
+  const effectiveTotalBoxesOverride = useMemo(
+    () =>
+      customerType === "box"
+        ? Math.max(dailyBoxes, Math.round(totalBoxesInput || dailyBoxes))
+        : undefined,
+    [customerType, dailyBoxes, totalBoxesInput]
+  );
 
   const planMatrix = useMemo(
     () =>
@@ -390,6 +941,8 @@ export function QuotationGenerator({
         deliveryPerBox,
         discountType,
         discountValue,
+        mealBoxCounts: activeBoxCountsParam,
+        totalBoxesOverride: effectiveTotalBoxesOverride,
       }),
     [
       scaledMenu,
@@ -401,8 +954,104 @@ export function QuotationGenerator({
       deliveryPerBox,
       discountType,
       discountValue,
+      activeBoxCountsParam,
+      effectiveTotalBoxesOverride,
     ]
   );
+
+  const effectiveOverallTotal =
+    entryMode === "direct" && editableOverallTotal !== null
+      ? Math.max(0, editableOverallTotal)
+      : pricing.finalTotal;
+  const effectiveTotalFoodCost =
+    entryMode === "direct" && editableOverallTotal !== null
+      ? Math.max(
+          0,
+          effectiveOverallTotal -
+            pricing.totalProductCost -
+            pricing.totalDeliveryCost -
+            pricing.totalProfit
+        )
+      : pricing.totalFoodCost;
+  const effectiveAvgFoodPerBox =
+    pricing.totalBoxes > 0
+      ? Math.round((effectiveTotalFoodCost / pricing.totalBoxes) * 100) / 100
+      : pricing.avgFoodPerBox;
+  const effectivePerBoxPrice =
+    pricing.totalBoxes > 0
+      ? Math.round((effectiveOverallTotal / pricing.totalBoxes) * 100) / 100
+      : pricing.perBoxPrice;
+
+  const boxPlanBreakdown = useMemo(() => {
+    if (customerType !== "box") return [];
+    const activeDays =
+      schedule === "mon_to_fri" ? DAYS_OF_WEEK.slice(0, 5) : DAYS_OF_WEEK;
+    const slots = selectedMeals.map((m) => ({
+      meal: MEAL_LABEL_MAP[m],
+      time: mealTimes[m],
+      boxes: Math.max(1, Math.round(mealBoxCounts[m] || 1)),
+    }));
+    const allocated = allocateTotalBoxesBySlot(
+      slots,
+      pricing.totalBoxes,
+      durationDays
+    );
+    const rawItems = selectedMeals.map((m) => {
+      const mealName = MEAL_LABEL_MAP[m] as MealName;
+      const boxesPerDay = Math.max(1, Math.round(mealBoxCounts[m] || 1));
+      const totalMealBoxes = allocated[mealName] || 0;
+      const mealEntries = scaledMenu.filter(
+        (sm) => sm.meal === m && activeDays.includes(sm.day)
+      );
+      const avgFood =
+        mealEntries.length > 0
+          ? mealEntries.reduce((s, e) => s + e.scaledCost, 0) / mealEntries.length
+          : 0;
+      const unitRate = Math.round(
+        avgFood + productPerBox + profitPerBox + deliveryPerBox
+      );
+      const rawSubtotal = Math.round(unitRate * totalMealBoxes);
+      return {
+        mealType: m,
+        mealName,
+        boxesPerDay,
+        totalMealBoxes,
+        unitRate,
+        rawSubtotal,
+      };
+    });
+    const rawSum = rawItems.reduce((s, r) => s + r.rawSubtotal, 0);
+    const scaleRatio = rawSum > 0 ? effectiveOverallTotal / rawSum : 1;
+    let allocatedAmountSum = 0;
+    return rawItems.map((item, idx) => {
+      const planAmount =
+        idx === rawItems.length - 1
+          ? Math.max(0, Math.round(effectiveOverallTotal - allocatedAmountSum))
+          : Math.round(item.rawSubtotal * scaleRatio);
+      allocatedAmountSum += planAmount;
+      return {
+        ...item,
+        effectiveRatePerBox:
+          item.totalMealBoxes > 0
+            ? Math.round((planAmount / item.totalMealBoxes) * 100) / 100
+            : item.unitRate,
+        planAmount,
+      };
+    });
+  }, [
+    customerType,
+    schedule,
+    selectedMeals,
+    mealTimes,
+    mealBoxCounts,
+    pricing.totalBoxes,
+    durationDays,
+    scaledMenu,
+    productPerBox,
+    profitPerBox,
+    deliveryPerBox,
+    effectiveOverallTotal,
+  ]);
 
   const rawForecast = useMemo(
     () =>
@@ -415,10 +1064,15 @@ export function QuotationGenerator({
     [scaledMenu, selectedMeals, durationDays, schedule]
   );
 
+  const allocationSourceTotal =
+    entryMode === "direct" && directSaveToClient && directPaidAmount !== null
+      ? directPaidAmount
+      : effectiveOverallTotal;
+
   const autoAllocationPreview = useMemo(
     () =>
       calculatePaymentSplit({
-        amountPaid: pricing.finalTotal,
+        amountPaid: allocationSourceTotal,
         totalBoxes: pricing.totalBoxes,
         productRate: productPerBox,
         deliveryRate: deliveryPerBox,
@@ -427,7 +1081,7 @@ export function QuotationGenerator({
         foodReservePct: data.settings.foodReservePct,
       }),
     [
-      pricing.finalTotal,
+      allocationSourceTotal,
       pricing.totalBoxes,
       productPerBox,
       deliveryPerBox,
@@ -439,7 +1093,21 @@ export function QuotationGenerator({
 
   useEffect(() => {
     setCustomAllocation(null);
-  }, [pricing.finalTotal, pricing.totalBoxes]);
+  }, [allocationSourceTotal, pricing.totalBoxes]);
+
+  const perBoxStickerItems = useMemo(
+    () =>
+      expandMenuForPerBoxStickers(
+        scaledMenu,
+        selectedMeals.map((m) => ({
+          meal: MEAL_LABEL_MAP[m],
+          time: mealTimes[m],
+          boxes: customerType === "box" ? mealBoxCounts[m] || 1 : 1,
+        })),
+        activeBoxCountsParam
+      ),
+    [scaledMenu, selectedMeals, mealTimes, customerType, mealBoxCounts, activeBoxCountsParam]
+  );
 
   function toggleMeal(meal: MealType) {
     setSelectedMeals((prev) => {
@@ -457,37 +1125,261 @@ export function QuotationGenerator({
   }
 
   function handlePlanTypeChange(nextType: "trial" | "package") {
+    if (customerType === "box" && nextType === "trial") {
+      toast.info("Box Type customers use Direct Package plans only (no 6-day trial).");
+      return;
+    }
     setPlanType(nextType);
+  }
+
+  function handleCustomerTypeChange(nextType: "normal" | "box") {
+    if (nextType === customerType) return;
+    skipAutoMenuResetRef.current = false;
+    setCustomerType(nextType);
+    setEditableOverallTotal(null);
+    setCustomAllocation(null);
+    if (nextType === "box") {
+      setHeightCm(0);
+      setWeightKg(0);
+      setManualMacros({
+        protein: 0,
+        carbs: 0,
+        fat: 0,
+        fiber: 0,
+        calories: 0,
+      });
+      setPlanType("package");
+      const currentDaily = selectedMeals.reduce(
+        (sum, m) => sum + Math.max(1, mealBoxCounts[m] || 1),
+        0
+      );
+      setTotalBoxesInput((prev) =>
+        prev > 0 ? prev : Math.max(currentDaily, 26)
+      );
+    } else {
+      setHeightCm((prev) => (prev === 0 ? 170 : prev));
+      setWeightKg((prev) => (prev === 0 ? 72 : prev));
+      setManualMacros(null);
+      setProteinPerBox(0);
+      setMealBoxCounts({ breakfast: 1, lunch: 1, dinner: 1 });
+    }
   }
 
   function buildMealSlots(): MealSlot[] {
     return selectedMeals.map((m) => ({
       meal: MEAL_LABEL_MAP[m],
       time: mealTimes[m],
+      ...(customerType === "box"
+        ? { boxes: Math.max(1, Math.round(mealBoxCounts[m] || 1)) }
+        : {}),
     }));
   }
 
-  function handleCreateQuotationPreview() {
-    if (!name.trim() || !phone.trim()) {
-      toast.error("Please enter Customer Name and Phone Number first.");
-      return;
+  function validateLeadNameAndPhone(): boolean {
+    if (!name.trim()) {
+      toast.error("Please enter Customer Name first.");
+      return false;
     }
+    const cleanDigits = phone.replace(/\D/g, "");
+    if (cleanDigits.length !== 10) {
+      setPhoneError("Please enter a valid 10-digit phone number.");
+      toast.error("Please enter a valid 10-digit phone number.");
+      return false;
+    }
+    setPhoneError("");
+    return true;
+  }
+
+  function handleCreateQuotationPreview() {
+    if (!validateLeadNameAndPhone()) return;
     setShowPreview(true);
     setPreviewMode("client");
     toast.success("Quotation & 6-Day Scaled Menu preview generated.");
   }
 
-  async function handleFinalQuotationAndDownload(alsoStickers = false) {
-    if (!name.trim() || !phone.trim()) {
-      toast.error("Customer Name and Phone Number are required.");
-      return;
-    }
+  async function handleSaveEditedEnquiry() {
+    if (!editingEnquiryRecord) return;
+    if (!validateLeadNameAndPhone()) return;
     if (
       customAllocation &&
-      Math.abs(sumAllocation(customAllocation) - pricing.finalTotal) > 1
+      Math.abs(sumAllocation(customAllocation) - effectiveOverallTotal) > 1
     ) {
       toast.error(
-        `Dashboard Allocation Preview total (${rupee(sumAllocation(customAllocation))}) must match Overall Price (${rupee(pricing.finalTotal)}). Click "Split Remaining to Food" or reset.`
+        `Dashboard Allocation Preview total (${rupee(sumAllocation(customAllocation))}) must match Overall Price (${rupee(effectiveOverallTotal)}). Click "Split Remaining to Food" or reset.`
+      );
+      return;
+    }
+    setBusy(true);
+    const mealSlots = buildMealSlots();
+    try {
+      await updateEnquiry({
+        enquiryId: editingEnquiryRecord.id,
+        name: name.trim(),
+        phone: phone.trim(),
+        address: address.trim(),
+        heightCm: customerType === "box" && heightCm === 0 ? 0 : heightCm,
+        weightKg: customerType === "box" && weightKg === 0 ? 0 : weightKg,
+        goal,
+        activity,
+        leadSource,
+        leadSourceDetail:
+          leadSource === "Gym" || leadSource === "Reference"
+            ? leadSourceDetail.trim()
+            : "",
+        targetProtein: dailyTargets.protein,
+        targetCarbs: dailyTargets.carbs,
+        targetFat: dailyTargets.fat,
+        targetFiber: dailyTargets.fiber,
+        targetCalories: dailyTargets.calories,
+        splitMode:
+          selectedMeals.length === 3 && !customizeSplit ? "equal_33" : "custom",
+        customMealTargets: {
+          ...customMealTargets,
+          dietPreference,
+          location: location.trim(),
+          customerType,
+          proteinPerBox,
+          ...(customerType === "box" && effectiveTotalBoxesOverride
+            ? { totalBoxes: effectiveTotalBoxesOverride }
+            : {}),
+          ...(customAllocation ? { customAllocation } : {}),
+        },
+        planType: effectivePlanType,
+        durationDays,
+        schedule,
+        meals: mealSlots,
+        scaledMenu,
+        avgFoodPerBox: effectiveAvgFoodPerBox,
+        productCostPerBox: productPerBox,
+        profitPerBox,
+        deliveryCostPerBox: deliveryPerBox,
+        discountType,
+        discountValue,
+        discountAmount: pricing.discountAmount,
+        finalTotalPrice: effectiveOverallTotal,
+      });
+
+      await qc.invalidateQueries({ queryKey: ["tfb-data"] });
+      toast.success(`Saved changes to enquiry for ${name.trim()}!`);
+      setSearchParams({});
+      onSaved?.();
+    } catch (e: any) {
+      toast.error(e.message || "Failed to update enquiry");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSaveDirectClientFlow(alsoStickers = false) {
+    if (!validateLeadNameAndPhone()) return;
+    if (!address.trim()) {
+      toast.error("Delivery Address is required to save directly to Clients.");
+      return;
+    }
+    const paidNow = Math.max(
+      0,
+      directPaidAmount !== null ? directPaidAmount : effectiveOverallTotal
+    );
+    if (
+      paidNow > 0 &&
+      customAllocation &&
+      Math.abs(sumAllocation(customAllocation) - paidNow) > 1
+    ) {
+      toast.error(
+        `Dashboard Allocation Preview total (${rupee(sumAllocation(customAllocation))}) must match Amount Paid (${rupee(paidNow)}). Click "Split Remaining to Food" or reset.`
+      );
+      return;
+    }
+    setBusy(true);
+    const mealSlots = buildMealSlots();
+    try {
+      const client = await createDirectClient({
+        name: name.trim(),
+        phone: phone.trim(),
+        address: address.trim(),
+        heightCm: customerType === "box" && heightCm === 0 ? 0 : heightCm,
+        weightKg: customerType === "box" && weightKg === 0 ? 0 : weightKg,
+        goal,
+        activity,
+        leadSource,
+        leadSourceDetail:
+          leadSource === "Gym" || leadSource === "Reference"
+            ? leadSourceDetail.trim()
+            : "",
+        dietPreference,
+        customerType,
+        proteinPerBox,
+        settings: data.settings,
+        planType: effectivePlanType,
+        meals: mealSlots,
+        schedule,
+        durationDays,
+        startDate,
+        totalBoxesOverride: effectiveTotalBoxesOverride,
+        targetMacros: {
+          protein: dailyTargets.protein,
+          carbs: dailyTargets.carbs,
+          fat: dailyTargets.fat,
+          fiber: dailyTargets.fiber,
+          calories: dailyTargets.calories,
+          customerType,
+          proteinPerBox,
+          ...(effectiveTotalBoxesOverride
+            ? { totalBoxes: effectiveTotalBoxesOverride }
+            : {}),
+        },
+        scaledMenu,
+        totalAmount: effectiveOverallTotal,
+        paidAmount: paidNow,
+        method: directPaymentMethod,
+        dueDate: effectiveOverallTotal - paidNow > 0 ? directDueDate : null,
+        productRate: productPerBox,
+        deliveryRate: deliveryPerBox,
+        profitRate: profitPerBox,
+        customAllocation,
+        notes: "Direct client added (skipped Enquiries)",
+      });
+
+      await qc.invalidateQueries({ queryKey: ["tfb-data"] });
+      if (alsoStickers) {
+        await downloadCustomerStickersPdf({
+          customerName: name.trim(),
+          phone: phone.trim(),
+          goal,
+          scaledMenu,
+          meals: mealSlots,
+          mealBoxCounts: activeBoxCountsParam,
+        });
+      }
+
+      toast.success(
+        `Saved ${name.trim()} (${client.code}) directly to Clients & split funds!`
+      );
+      resetAllFormFields();
+      onDirectSaved?.(client.id);
+    } catch (e: any) {
+      toast.error(e.message || "Failed to save direct client");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleFinalQuotationAndDownload(alsoStickers = false) {
+    if (editingEnquiryRecord) {
+      await handleSaveEditedEnquiry();
+      return;
+    }
+    if (entryMode === "direct" && directSaveToClient) {
+      await handleSaveDirectClientFlow(alsoStickers);
+      return;
+    }
+    if (!validateLeadNameAndPhone()) return;
+    if (
+      customAllocation &&
+      Math.abs(sumAllocation(customAllocation) - effectiveOverallTotal) > 1
+    ) {
+      toast.error(
+        `Dashboard Allocation Preview total (${rupee(sumAllocation(customAllocation))}) must match Overall Price (${rupee(effectiveOverallTotal)}). Click "Split Remaining to Food" or reset.`
       );
       return;
     }
@@ -498,8 +1390,8 @@ export function QuotationGenerator({
         name: name.trim(),
         phone: phone.trim(),
         address: address.trim(),
-        heightCm,
-        weightKg,
+        heightCm: customerType === "box" && heightCm === 0 ? 0 : heightCm,
+        weightKg: customerType === "box" && weightKg === 0 ? 0 : weightKg,
         goal,
         activity,
         leadSource,
@@ -517,21 +1409,26 @@ export function QuotationGenerator({
           ...customMealTargets,
           dietPreference,
           location: location.trim(),
+          customerType,
+          proteinPerBox,
+          ...(customerType === "box" && effectiveTotalBoxesOverride
+            ? { totalBoxes: effectiveTotalBoxesOverride }
+            : {}),
           ...(customAllocation ? { customAllocation } : {}),
         },
-        planType,
+        planType: effectivePlanType,
         durationDays,
         schedule,
         meals: mealSlots,
         scaledMenu,
-        avgFoodPerBox: pricing.avgFoodPerBox,
+        avgFoodPerBox: effectiveAvgFoodPerBox,
         productCostPerBox: productPerBox,
         profitPerBox,
         deliveryCostPerBox: deliveryPerBox,
         discountType,
         discountValue,
         discountAmount: pricing.discountAmount,
-        finalTotalPrice: pricing.finalTotal,
+        finalTotalPrice: effectiveOverallTotal,
       });
 
       await qc.invalidateQueries({ queryKey: ["tfb-data"] });
@@ -556,12 +1453,15 @@ export function QuotationGenerator({
           phone: phone.trim(),
           goal,
           scaledMenu,
+          meals: mealSlots,
+          mealBoxCounts: activeBoxCountsParam,
         });
       }
 
       toast.success(
         `Saved to Supabase Enquiries & downloaded "The Fuel Box - ${name.trim()} Quotation.pdf"`
       );
+      resetAllFormFields();
       onSaved?.();
     } catch (e: any) {
       toast.error(e.message || "Failed to save quotation");
@@ -572,6 +1472,77 @@ export function QuotationGenerator({
 
   return (
     <div className="space-y-6">
+      {editingEnquiryRecord ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50/90 px-4 py-3 text-sm text-amber-950">
+          <div className="flex items-center gap-2">
+            <Edit3 className="h-4 w-4 text-amber-700" />
+            <span>
+              <strong>Editing Enquiry:</strong> {editingEnquiryRecord.name} (
+              {editingEnquiryRecord.phone})
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              type="button"
+              onClick={() => {
+                setSearchParams({});
+                resetAllFormFields();
+              }}
+            >
+              <X className="h-3.5 w-3.5" /> Cancel Edit
+            </Button>
+            <Button
+              size="sm"
+              type="button"
+              disabled={busy}
+              onClick={handleSaveEditedEnquiry}
+            >
+              <Save className="h-3.5 w-3.5" /> Save Changes
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border bg-card px-4 py-3 shadow-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setEntryMode("enquiry")}
+              className={`rounded-xl px-3.5 py-2 text-xs font-bold transition ${
+                entryMode === "enquiry"
+                  ? "bg-primary text-primary-foreground shadow-xs"
+                  : "border bg-background text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              Enquiry / Quotation
+            </button>
+            <button
+              type="button"
+              onClick={() => setEntryMode("direct")}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
+                entryMode === "direct"
+                  ? "bg-primary text-primary-foreground shadow-xs"
+                  : "border bg-background text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <UserCheck className="h-3.5 w-3.5" /> Direct (Phone-Call / Direct Client)
+            </button>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            type="button"
+            onClick={() => {
+              resetAllFormFields();
+              toast.success("Form draft cleared.");
+            }}
+          >
+            <RotateCcw className="h-3.5 w-3.5" /> Clear / Reset
+          </Button>
+        </div>
+      )}
+
       <div className="grid gap-6 xl:grid-cols-12">
         <div className="space-y-5 xl:col-span-7">
           <Card className="p-5 shadow-card">
@@ -580,9 +1551,51 @@ export function QuotationGenerator({
                 <p className="text-xs font-semibold uppercase tracking-widest text-primary">
                   Step 1
                 </p>
-                <h2 className="text-lg font-bold">New Client / Enquiry</h2>
+                <h2 className="text-lg font-bold">
+                  {editingEnquiryRecord
+                    ? "Edit Enquiry Details"
+                    : entryMode === "direct"
+                      ? "Direct Client / Phone-Call Entry"
+                      : "New Client / Enquiry"}
+                </h2>
               </div>
-              <Badge variant="green">Lead Entry</Badge>
+              <Badge variant={customerType === "box" ? "amber" : "green"}>
+                {customerType === "box"
+                  ? "Box Type Customer"
+                  : entryMode === "direct"
+                    ? "Direct Mode"
+                    : "Lead Entry"}
+              </Badge>
+            </div>
+
+            <div className="mb-4">
+              <label className="text-xs font-semibold text-muted-foreground">
+                Customer Type
+              </label>
+              <div className="mt-1.5 grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleCustomerTypeChange("normal")}
+                  className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                    customerType === "normal"
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "bg-card text-foreground hover:bg-muted/60"
+                  }`}
+                >
+                  Normal Customer
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleCustomerTypeChange("box")}
+                  className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                    customerType === "box"
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "bg-card text-foreground hover:bg-muted/60"
+                  }`}
+                >
+                  <Package className="h-3.5 w-3.5" /> Box Type Customer
+                </button>
+              </div>
             </div>
 
             <div className="grid gap-3 sm:grid-cols-2">
@@ -602,11 +1615,25 @@ export function QuotationGenerator({
                   Phone Number *
                 </label>
                 <input
+                  type="tel"
+                  inputMode="numeric"
+                  maxLength={10}
                   value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
+                  onChange={(e) => {
+                    const digitsOnly = e.target.value.replace(/\D/g, "").slice(0, 10);
+                    setPhone(digitsOnly);
+                    if (phoneError) setPhoneError("");
+                  }}
                   placeholder="10-digit mobile"
-                  className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm focus:ring-2 focus:ring-ring focus:outline-none"
+                  className={`mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm focus:ring-2 focus:ring-ring focus:outline-none ${
+                    phoneError ? "border-rose-500" : ""
+                  }`}
                 />
+                {phoneError && (
+                  <p className="mt-1 text-xs font-semibold text-rose-600">
+                    {phoneError}
+                  </p>
+                )}
               </div>
               <div>
                 <label className="text-xs font-semibold text-muted-foreground">
@@ -716,36 +1743,38 @@ export function QuotationGenerator({
             </div>
 
             {/* Scientific BMI & BMR/TDEE Indicator */}
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-muted/40 px-3 py-2 text-xs">
-              <div className="flex flex-wrap items-center gap-2">
-                <Badge
-                  variant={
-                    scientific.bmiCategory === "Normal"
-                      ? "green"
-                      : scientific.bmiCategory === "Underweight"
-                        ? "blue"
-                        : "amber"
-                  }
-                >
-                  BMI {scientific.bmi} · {scientific.bmiCategory}
-                </Badge>
-                <span className="text-muted-foreground">
-                  Suggested Goal: <strong className="text-foreground">{scientific.suggestedGoal}</strong>
-                </span>
-                <span className="text-muted-foreground">
-                  · BMR: <strong>{scientific.bmr}</strong> kcal · TDEE: <strong>{scientific.tdee}</strong> kcal
-                </span>
+            {customerType === "normal" && (
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-muted/40 px-3 py-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge
+                    variant={
+                      scientific.bmiCategory === "Normal"
+                        ? "green"
+                        : scientific.bmiCategory === "Underweight"
+                          ? "blue"
+                          : "amber"
+                    }
+                  >
+                    BMI {scientific.bmi} · {scientific.bmiCategory}
+                  </Badge>
+                  <span className="text-muted-foreground">
+                    Suggested Goal: <strong className="text-foreground">{scientific.suggestedGoal}</strong>
+                  </span>
+                  <span className="text-muted-foreground">
+                    · BMR: <strong>{scientific.bmr}</strong> kcal · TDEE: <strong>{scientific.tdee}</strong> kcal
+                  </span>
+                </div>
+                {goal !== scientific.suggestedGoal && (
+                  <button
+                    type="button"
+                    onClick={() => setGoal(scientific.suggestedGoal)}
+                    className="font-semibold text-primary hover:underline"
+                  >
+                    Apply {scientific.suggestedGoal}
+                  </button>
+                )}
               </div>
-              {goal !== scientific.suggestedGoal && (
-                <button
-                  type="button"
-                  onClick={() => setGoal(scientific.suggestedGoal)}
-                  className="font-semibold text-primary hover:underline"
-                >
-                  Apply {scientific.suggestedGoal}
-                </button>
-              )}
-            </div>
+            )}
 
             <div className="mt-4 grid gap-3 sm:grid-cols-3">
               <div>
@@ -807,11 +1836,57 @@ export function QuotationGenerator({
                   Step 2
                 </p>
                 <h2 className="text-lg font-bold">
-                  Nutrition Target, 33.33% Split & Meal Slots
+                  {customerType === "box"
+                    ? "Box Counts, Protein / Fixed Menu & Schedule"
+                    : "Nutrition Target, 33.33% Split & Meal Slots"}
                 </h2>
               </div>
               <div className="flex items-center gap-2">
-                {manualMacros && (
+                {entryMode === "direct" && customerType === "normal" && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={directMenuCalculated ? "secondary" : "primary"}
+                    onClick={handleCalculateAndChangeDirectMenu}
+                  >
+                    <Calculator className="h-3.5 w-3.5" /> Calculate and Change Menu
+                  </Button>
+                )}
+                {entryMode === "direct" &&
+                  customerType === "normal" &&
+                  directMenuCalculated && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        skipAutoMenuResetRef.current = false;
+                        setDirectMenuCalculated(false);
+                        setEditedMealsByKey({});
+                      }}
+                    >
+                      Use Fixed Menu
+                    </Button>
+                  )}
+                {customerType === "box" && hasBoxMacroTarget && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      skipAutoMenuResetRef.current = false;
+                      setManualMacros({
+                        protein: 0,
+                        carbs: 0,
+                        fat: 0,
+                        fiber: 0,
+                        calories: 0,
+                      });
+                    }}
+                  >
+                    Reset Fixed Menu (0)
+                  </Button>
+                )}
+                {manualMacros && customerType === "normal" && (
                   <Button
                     variant="outline"
                     size="sm"
@@ -825,6 +1900,21 @@ export function QuotationGenerator({
                 </Badge>
               </div>
             </div>
+
+            {entryMode === "direct" && customerType === "normal" && (
+              <div className="mb-3 rounded-xl border border-primary/25 bg-accent/40 px-3 py-2 text-xs">
+                {directMenuCalculated ? (
+                  <span className="font-semibold text-emerald-800">
+                    Nutrition-scaled menu active. Click <strong>Use Fixed Menu</strong> to revert to the unscaled Fixed Menu.
+                  </span>
+                ) : (
+                  <span className="font-semibold text-primary">
+                    Fixed Menu active by default. Enter targets below or click{" "}
+                    <strong>Calculate and Change Menu</strong> to scale the menu.
+                  </span>
+                )}
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
               {(
@@ -845,10 +1935,14 @@ export function QuotationGenerator({
                     value={dailyTargets[key]}
                     onChange={(e) => {
                       const val = Number(e.target.value) || 0;
+                      skipAutoMenuResetRef.current = false;
                       setManualMacros({
                         ...dailyTargets,
                         [key]: val,
                       });
+                      if (entryMode === "direct" && customerType === "normal") {
+                        setDirectMenuCalculated(true);
+                      }
                     }}
                     className="mt-1 w-full rounded-xl border bg-card px-2.5 py-1.5 text-sm font-semibold"
                   />
@@ -857,36 +1951,42 @@ export function QuotationGenerator({
             </div>
 
             {/* 1-Month Estimated Weight Projection Card */}
-            <div className="mt-4 rounded-xl border border-primary/25 bg-accent/40 p-3 text-xs">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-bold text-primary">
-                  Estimated 1-Month Projection ({weightProjection.dailyCalorieDiff >= 0 ? "+" : ""}
-                  {weightProjection.dailyCalorieDiff} kcal/day)
-                </span>
-                <Badge variant="green">Assumption / Estimate</Badge>
+            {customerType === "normal" && (
+              <div className="mt-4 rounded-xl border border-primary/25 bg-accent/40 p-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-primary">
+                    Estimated 1-Month Projection ({weightProjection.dailyCalorieDiff >= 0 ? "+" : ""}
+                    {weightProjection.dailyCalorieDiff} kcal/day)
+                  </span>
+                  <Badge variant="green">Assumption / Estimate</Badge>
+                </div>
+                <div className="mt-1 text-sm font-bold text-foreground">
+                  {weightProjection.summaryText}
+                </div>
+                <div className="mt-0.5 text-[11px] text-muted-foreground">
+                  {weightProjection.disclaimer}
+                </div>
               </div>
-              <div className="mt-1 text-sm font-bold text-foreground">
-                {weightProjection.summaryText}
-              </div>
-              <div className="mt-0.5 text-[11px] text-muted-foreground">
-                {weightProjection.disclaimer}
-              </div>
-            </div>
+            )}
 
             <div className="mt-5 grid gap-4 border-t pt-4 sm:grid-cols-2">
               <div>
                 <div className="mb-2 flex items-center justify-between">
                   <label className="text-xs font-semibold text-muted-foreground">
-                    Meal Slots & Delivery Times
+                    {customerType === "box"
+                      ? "Meal Slots, Boxes / Day & Times"
+                      : "Meal Slots & Delivery Times"}
                   </label>
-                  <label className="flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-primary">
-                    <input
-                      type="checkbox"
-                      checked={customizeSplit}
-                      onChange={(e) => setCustomizeSplit(e.target.checked)}
-                    />
-                    Customize
-                  </label>
+                  {customerType === "normal" && (
+                    <label className="flex cursor-pointer items-center gap-1.5 text-xs font-semibold text-primary">
+                      <input
+                        type="checkbox"
+                        checked={customizeSplit}
+                        onChange={(e) => setCustomizeSplit(e.target.checked)}
+                      />
+                      Customize
+                    </label>
+                  )}
                 </div>
                 <div className="space-y-2">
                   {(["breakfast", "lunch", "dinner"] as MealType[]).map((m) => {
@@ -894,7 +1994,7 @@ export function QuotationGenerator({
                     return (
                       <div
                         key={m}
-                        className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2"
                       >
                         <label className="flex cursor-pointer items-center gap-2 text-sm font-semibold">
                           <input
@@ -904,14 +2004,38 @@ export function QuotationGenerator({
                           />
                           {MEAL_LABEL_MAP[m]}
                         </label>
-                        <input
-                          value={mealTimes[m]}
-                          onChange={(e) =>
-                            setMealTimes({ ...mealTimes, [m]: e.target.value })
-                          }
-                          disabled={!checked}
-                          className="w-24 rounded-lg border px-2 py-1 text-xs disabled:opacity-40"
-                        />
+                        <div className="flex items-center gap-1.5">
+                          {customerType === "box" && (
+                            <div className="flex items-center gap-1">
+                              <input
+                                type="number"
+                                min={1}
+                                max={100}
+                                disabled={!checked}
+                                value={mealBoxCounts[m] ?? 1}
+                                onChange={(e) =>
+                                  setMealBoxCounts((prev) => ({
+                                    ...prev,
+                                    [m]: Math.max(1, Number(e.target.value) || 1),
+                                  }))
+                                }
+                                title="Boxes per day for this slot"
+                                className="w-14 rounded-lg border px-1.5 py-1 text-center text-xs font-bold text-primary disabled:opacity-40"
+                              />
+                              <span className="text-[10px] font-semibold text-muted-foreground">
+                                box/d
+                              </span>
+                            </div>
+                          )}
+                          <input
+                            value={mealTimes[m]}
+                            onChange={(e) =>
+                              setMealTimes({ ...mealTimes, [m]: e.target.value })
+                            }
+                            disabled={!checked}
+                            className="w-24 rounded-lg border px-2 py-1 text-xs disabled:opacity-40"
+                          />
+                        </div>
                       </div>
                     );
                   })}
@@ -919,94 +2043,227 @@ export function QuotationGenerator({
               </div>
 
               <div className="space-y-3">
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="text-xs font-semibold text-muted-foreground">
-                      Trial Days (Default 6)
-                    </label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={26}
-                      value={trialDays}
-                      onChange={(e) =>
-                        setTrialDays(
-                          Math.max(1, Math.min(26, Number(e.target.value) || 6))
-                        )
-                      }
-                      className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm font-bold text-primary"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-xs font-semibold text-muted-foreground">
-                      Primary Enquiry Plan
-                    </label>
-                    <div className="mt-1 grid grid-cols-2 gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => handlePlanTypeChange("trial")}
-                        className={`rounded-xl border py-2 text-xs font-semibold ${planType === "trial"
-                          ? "border-primary bg-primary text-primary-foreground"
-                          : "bg-card text-foreground"
+                {customerType === "box" ? (
+                  <div className="space-y-2.5 rounded-xl border bg-muted/30 p-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-primary">
+                        Direct Box Plan (No 6d Trial)
+                      </span>
+                      <Badge variant="amber">{dailyBoxes} boxes / day</Badge>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[11px] font-semibold text-muted-foreground">
+                          Total Boxes
+                        </label>
+                        <input
+                          type="number"
+                          min={dailyBoxes}
+                          value={totalBoxesInput}
+                          onChange={(e) =>
+                            setTotalBoxesInput(Math.max(1, Number(e.target.value) || 1))
+                          }
+                          className="mt-1 w-full rounded-xl border bg-card px-2.5 py-1.5 text-sm font-bold text-primary"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[11px] font-semibold text-muted-foreground">
+                          Schedule
+                        </label>
+                        <select
+                          value={boxSchedule}
+                          onChange={(e) => setBoxSchedule(e.target.value as Schedule)}
+                          className="mt-1 w-full rounded-xl border bg-card px-2 py-1.5 text-xs font-semibold"
+                        >
+                          <option value="mon_to_sat">Mon–Sat</option>
+                          <option value="mon_to_fri">Mon–Fri</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[11px] font-semibold text-muted-foreground">
+                          Start Date
+                        </label>
+                        <input
+                          type="date"
+                          value={startDate}
+                          onChange={(e) => setStartDate(e.target.value)}
+                          className="mt-1 w-full rounded-xl border bg-card px-2 py-1.5 text-xs"
+                        />
+                      </div>
+                      <div className="rounded-xl bg-card px-2.5 py-1.5 text-xs">
+                        <div className="text-[10px] text-muted-foreground">
+                          Auto Days &amp; End Date
+                        </div>
+                        <div className="font-bold text-foreground">
+                          {durationDays} Days → {ddmmyyyy(boxEndDate)}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px]">
+                      <span className="text-muted-foreground">Quick plan:</span>
+                      {[
+                        { d: 6, label: `6d (${6 * dailyBoxes} boxes)`, sched: "mon_to_sat" as Schedule },
+                        { d: 22, label: `22d (${22 * dailyBoxes} boxes)`, sched: "mon_to_fri" as Schedule },
+                        { d: 26, label: `26d (${26 * dailyBoxes} boxes)`, sched: "mon_to_sat" as Schedule },
+                      ].map((preset) => (
+                        <button
+                          key={preset.d}
+                          type="button"
+                          onClick={() => {
+                            setTotalBoxesInput(preset.d * dailyBoxes);
+                            setBoxSchedule(preset.sched);
+                          }}
+                          className={`rounded-lg border px-2 py-0.5 font-semibold ${
+                            totalBoxesInput === preset.d * dailyBoxes &&
+                            boxSchedule === preset.sched
+                              ? "border-primary bg-primary/10 text-primary"
+                              : "bg-card text-muted-foreground hover:text-foreground"
                           }`}
-                      >
-                        {trialDays}d Trial
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handlePlanTypeChange("package")}
-                        className={`rounded-xl border py-2 text-xs font-semibold ${planType === "package"
-                          ? "border-primary bg-primary text-primary-foreground"
-                          : "bg-card text-foreground"
-                          }`}
-                      >
-                        26d Plan
-                      </button>
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
                     </div>
                   </div>
-                </div>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="text-xs font-semibold text-muted-foreground">
+                        Trial Days (Default 6)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={26}
+                        value={trialDays}
+                        onChange={(e) =>
+                          setTrialDays(
+                            Math.max(1, Math.min(26, Number(e.target.value) || 6))
+                          )
+                        }
+                        className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm font-bold text-primary"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs font-semibold text-muted-foreground">
+                        Primary Enquiry Plan
+                      </label>
+                      <div className="mt-1 grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handlePlanTypeChange("trial")}
+                          className={`rounded-xl border py-2 text-xs font-semibold ${planType === "trial"
+                            ? "border-primary bg-primary text-primary-foreground"
+                            : "bg-card text-foreground"
+                            }`}
+                        >
+                          {trialDays}d Trial
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handlePlanTypeChange("package")}
+                          className={`rounded-xl border py-2 text-xs font-semibold ${planType === "package"
+                            ? "border-primary bg-primary text-primary-foreground"
+                            : "bg-card text-foreground"
+                            }`}
+                        >
+                          26d Plan
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
 
-                {/* Live 3-Tier Meal Pricing Summary Matrix */}
-                <div className="overflow-hidden rounded-xl border bg-card text-xs">
-                  <table className="w-full text-right">
-                    <thead>
-                      <tr className="border-b bg-forest text-[10px] uppercase text-forest-foreground">
-                        <th className="p-2 text-left">Meal</th>
-                        <th className="p-2">{planMatrix.trialDays}-Day Trial</th>
-                        <th className="p-2">22 Days (Mon–Fri)</th>
-                        <th className="p-2">26 Days (Mon–Sat)</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(
-                        [
-                          ["breakfast", "Breakfast", planMatrix.breakfast],
-                          ["lunch", "Lunch", planMatrix.lunch],
-                          ["dinner", "Dinner", planMatrix.dinner],
-                        ] as const
-                      )
-                        .filter(([key]) => planMatrix.selectedMeals.includes(key))
-                        .map(([key, lbl, vals]) => (
-                          <tr key={key} className="border-b last:border-0">
-                            <td className="p-2 text-left font-medium">{lbl}</td>
-                            <td className="p-2 font-semibold">{rupee(vals.trial)}</td>
-                            <td className="p-2 font-semibold">{rupee(vals.days22)}</td>
-                            <td className="p-2 font-semibold">{rupee(vals.days26)}</td>
+                {/* Live Pricing Summary Matrix */}
+                {customerType === "box" ? (
+                  <div className="overflow-hidden rounded-xl border bg-card text-xs">
+                    <table className="w-full text-right">
+                      <thead>
+                        <tr className="border-b bg-forest text-[10px] uppercase text-forest-foreground">
+                          <th className="p-2 text-left">Meal</th>
+                          <th className="p-2">Boxes/Day</th>
+                          <th className="p-2">Plan Boxes</th>
+                          <th className="p-2">Rate/Box</th>
+                          <th className="p-2">Plan Total</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {boxPlanBreakdown.map((row) => (
+                          <tr key={row.mealType} className="border-b last:border-0">
+                            <td className="p-2 text-left font-medium">
+                              {row.mealName}
+                            </td>
+                            <td className="p-2 font-semibold">{row.boxesPerDay}</td>
+                            <td className="p-2 font-semibold">
+                              {row.totalMealBoxes}
+                            </td>
+                            <td className="p-2 text-muted-foreground">
+                              {rupee(row.effectiveRatePerBox)}
+                            </td>
+                            <td className="p-2 font-bold">
+                              {rupee(row.planAmount)}
+                            </td>
                           </tr>
                         ))}
-                      <tr className="bg-accent/60 font-bold text-primary">
-                        <td className="p-2 text-left">
-                          {planMatrix.selectedMeals.length === 3
-                            ? "All 3 Meals"
-                            : `Total (${planMatrix.selectedMeals.map((m) => MEAL_LABEL_MAP[m]).join(" + ")})`}
-                        </td>
-                        <td className="p-2">{rupee(planMatrix.selectedTotal.trial)}</td>
-                        <td className="p-2">{rupee(planMatrix.selectedTotal.days22)}</td>
-                        <td className="p-2">{rupee(planMatrix.selectedTotal.days26)}</td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
+                        <tr className="bg-accent/60 font-bold text-primary">
+                          <td className="p-2 text-left">
+                            Total ({durationDays}d Plan)
+                          </td>
+                          <td className="p-2">{dailyBoxes}/d</td>
+                          <td className="p-2">{pricing.totalBoxes}</td>
+                          <td className="p-2">{rupee(effectivePerBoxPrice)}</td>
+                          <td className="p-2">{rupee(effectiveOverallTotal)}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                    <div className="border-t bg-muted/30 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+                      1-box/meal reference — 6d: <strong>{rupee(planMatrix.selectedTotal.trial)}</strong> · 22d (Mon–Fri): <strong>{rupee(planMatrix.selectedTotal.days22)}</strong> · 26d (Mon–Sat): <strong>{rupee(planMatrix.selectedTotal.days26)}</strong>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="overflow-hidden rounded-xl border bg-card text-xs">
+                    <table className="w-full text-right">
+                      <thead>
+                        <tr className="border-b bg-forest text-[10px] uppercase text-forest-foreground">
+                          <th className="p-2 text-left">Meal</th>
+                          <th className="p-2">{planMatrix.trialDays}-Day Trial</th>
+                          <th className="p-2">22 Days (Mon–Fri)</th>
+                          <th className="p-2">26 Days (Mon–Sat)</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(
+                          [
+                            ["breakfast", "Breakfast", planMatrix.breakfast],
+                            ["lunch", "Lunch", planMatrix.lunch],
+                            ["dinner", "Dinner", planMatrix.dinner],
+                          ] as const
+                        )
+                          .filter(([key]) => planMatrix.selectedMeals.includes(key))
+                          .map(([key, lbl, vals]) => (
+                            <tr key={key} className="border-b last:border-0">
+                              <td className="p-2 text-left font-medium">{lbl}</td>
+                              <td className="p-2 font-semibold">{rupee(vals.trial)}</td>
+                              <td className="p-2 font-semibold">{rupee(vals.days22)}</td>
+                              <td className="p-2 font-semibold">{rupee(vals.days26)}</td>
+                            </tr>
+                          ))}
+                        <tr className="bg-accent/60 font-bold text-primary">
+                          <td className="p-2 text-left">
+                            {planMatrix.selectedMeals.length === 3
+                              ? "All 3 Meals"
+                              : `Total (${planMatrix.selectedMeals.map((m) => MEAL_LABEL_MAP[m]).join(" + ")})`}
+                          </td>
+                          <td className="p-2">{rupee(planMatrix.selectedTotal.trial)}</td>
+                          <td className="p-2">{rupee(planMatrix.selectedTotal.days22)}</td>
+                          <td className="p-2">{rupee(planMatrix.selectedTotal.days26)}</td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                )}
 
                 <div className="rounded-xl bg-muted/60 p-3 text-xs">
                   <div className="font-semibold text-foreground">
@@ -1133,7 +2390,9 @@ export function QuotationGenerator({
             <div className="space-y-3 text-sm">
               <div className="flex items-center justify-between rounded-xl bg-muted/60 px-3 py-2">
                 <span>
-                  Total Boxes ({durationDays}d × {selectedMeals.length})
+                  {customerType === "box"
+                    ? `Total Boxes (${durationDays}d · ${dailyBoxes} boxes/day)`
+                    : `Total Boxes (${durationDays}d × ${selectedMeals.length})`}
                 </span>
                 <span className="font-bold">{pricing.totalBoxes} boxes</span>
               </div>
@@ -1142,10 +2401,10 @@ export function QuotationGenerator({
                 <div>
                   <div className="font-medium">Scaled Food Material Cost</div>
                   <div className="text-[11px] text-muted-foreground">
-                    Avg {rupee(pricing.avgFoodPerBox)} / box
+                    Avg {rupee(effectiveAvgFoodPerBox)} / box
                   </div>
                 </div>
-                <span className="font-bold">{rupee(pricing.totalFoodCost)}</span>
+                <span className="font-bold">{rupee(effectiveTotalFoodCost)}</span>
               </div>
 
               <div className="grid grid-cols-3 gap-2">
@@ -1156,7 +2415,10 @@ export function QuotationGenerator({
                   <input
                     type="number"
                     value={productPerBox}
-                    onChange={(e) => setProductPerBox(Number(e.target.value) || 0)}
+                    onChange={(e) => {
+                      setProductPerBox(Number(e.target.value) || 0);
+                      setEditableOverallTotal(null);
+                    }}
                     className="mt-1 w-full rounded-xl border px-2.5 py-1.5 text-sm font-semibold"
                   />
                   <div className="mt-0.5 text-[11px] text-muted-foreground">
@@ -1170,9 +2432,10 @@ export function QuotationGenerator({
                   <input
                     type="number"
                     value={profitPerBox}
-                    onChange={(e) =>
-                      setProfitPerBoxOverride(Number(e.target.value) || 0)
-                    }
+                    onChange={(e) => {
+                      setProfitPerBoxOverride(Number(e.target.value) || 0);
+                      setEditableOverallTotal(null);
+                    }}
                     className="mt-1 w-full rounded-xl border px-2.5 py-1.5 text-sm font-semibold"
                   />
                   <div className="mt-0.5 text-[11px] text-muted-foreground">
@@ -1186,7 +2449,10 @@ export function QuotationGenerator({
                   <input
                     type="number"
                     value={deliveryPerBox}
-                    onChange={(e) => setDeliveryPerBox(Number(e.target.value) || 0)}
+                    onChange={(e) => {
+                      setDeliveryPerBox(Number(e.target.value) || 0);
+                      setEditableOverallTotal(null);
+                    }}
                     className="mt-1 w-full rounded-xl border px-2.5 py-1.5 text-sm font-semibold"
                   />
                   <div className="mt-0.5 text-[11px] text-muted-foreground">
@@ -1202,9 +2468,10 @@ export function QuotationGenerator({
                 <div className="grid grid-cols-2 gap-2">
                   <select
                     value={discountType}
-                    onChange={(e) =>
-                      setDiscountType(e.target.value as "none" | "percent" | "flat")
-                    }
+                    onChange={(e) => {
+                      setDiscountType(e.target.value as "none" | "percent" | "flat");
+                      setEditableOverallTotal(null);
+                    }}
                     className="rounded-xl border bg-card px-2.5 py-1.5 text-sm"
                   >
                     <option value="none">No Discount</option>
@@ -1217,7 +2484,10 @@ export function QuotationGenerator({
                     min={0}
                     max={discountType === "percent" ? 100 : undefined}
                     value={discountValue}
-                    onChange={(e) => setDiscountValue(Number(e.target.value) || 0)}
+                    onChange={(e) => {
+                      setDiscountValue(Number(e.target.value) || 0);
+                      setEditableOverallTotal(null);
+                    }}
                     placeholder="Value"
                     className="rounded-xl border px-2.5 py-1.5 text-sm disabled:opacity-40"
                   />
@@ -1226,13 +2496,46 @@ export function QuotationGenerator({
 
               <div className="rounded-2xl bg-wine p-4 text-wine-foreground">
                 <div className="flex items-center justify-between text-xs opacity-80">
-                  <span>Overall Quotation Price</span>
-                  <span>{rupee(pricing.perBoxPrice)} / box</span>
+                  <span>
+                    {entryMode === "direct"
+                      ? "Overall Amount (Editable)"
+                      : "Overall Quotation Price"}
+                  </span>
+                  <span>{rupee(effectivePerBoxPrice)} / box</span>
                 </div>
-                <div className="mt-1 text-3xl font-bold">
-                  {rupee(pricing.finalTotal)}
-                </div>
-                {pricing.discountAmount > 0 && (
+                {entryMode === "direct" ? (
+                  <div className="mt-1.5 flex items-center gap-2">
+                    <span className="text-2xl font-bold">₹</span>
+                    <input
+                      type="number"
+                      min={0}
+                      value={effectiveOverallTotal}
+                      onChange={(e) => {
+                        const raw = Number(e.target.value);
+                        setEditableOverallTotal(
+                          Number.isFinite(raw) ? Math.max(0, raw) : 0
+                        );
+                        setCustomAllocation(null);
+                      }}
+                      className="w-full rounded-xl border border-white/25 bg-white/10 px-3 py-1.5 text-2xl font-bold text-white focus:border-white focus:outline-none"
+                    />
+                    {editableOverallTotal !== null && (
+                      <button
+                        type="button"
+                        onClick={() => setEditableOverallTotal(null)}
+                        className="shrink-0 rounded-lg border border-white/25 px-2 py-1 text-[11px] font-semibold hover:bg-white/10"
+                        title="Reset to auto calculated total"
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="mt-1 text-3xl font-bold">
+                    {rupee(effectiveOverallTotal)}
+                  </div>
+                )}
+                {pricing.discountAmount > 0 && editableOverallTotal === null && (
                   <div className="mt-1 text-xs text-amber-300">
                     Discount: -{rupee(pricing.discountAmount)} (Subtotal:{" "}
                     {rupee(pricing.subtotal)})
@@ -1251,10 +2554,92 @@ export function QuotationGenerator({
                 </div>
               </div>
 
+              {entryMode === "direct" && !editingEnquiryRecord && (
+                <div className="space-y-3 rounded-xl border border-primary/30 bg-accent/35 p-3">
+                  <label className="flex cursor-pointer items-center gap-2 text-xs font-bold text-primary">
+                    <input
+                      type="checkbox"
+                      checked={directSaveToClient}
+                      onChange={(e) => setDirectSaveToClient(e.target.checked)}
+                    />
+                    Save to Direct Client (Skip Enquiries &amp; Activate Immediately)
+                  </label>
+                  {directSaveToClient && (
+                    <div className="grid grid-cols-2 gap-2 border-t border-primary/15 pt-2 text-xs">
+                      <div>
+                        <label className="font-semibold text-muted-foreground">
+                          Amount Paid (₹)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={
+                            directPaidAmount !== null
+                              ? directPaidAmount
+                              : effectiveOverallTotal
+                          }
+                          onChange={(e) => {
+                            setDirectPaidAmount(Math.max(0, Number(e.target.value) || 0));
+                            setCustomAllocation(null);
+                          }}
+                          className="mt-1 w-full rounded-xl border bg-card px-2.5 py-1.5 font-bold text-emerald-700"
+                        />
+                      </div>
+                      <div>
+                        <label className="font-semibold text-muted-foreground">
+                          Method
+                        </label>
+                        <select
+                          value={directPaymentMethod}
+                          onChange={(e) => setDirectPaymentMethod(e.target.value)}
+                          className="mt-1 w-full rounded-xl border bg-card px-2 py-1.5"
+                        >
+                          {PAYMENT_METHODS.map((pm) => (
+                            <option key={pm} value={pm}>
+                              {pm}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      {customerType === "normal" && (
+                        <div>
+                          <label className="font-semibold text-muted-foreground">
+                            Start Date
+                          </label>
+                          <input
+                            type="date"
+                            value={startDate}
+                            onChange={(e) => setStartDate(e.target.value)}
+                            className="mt-1 w-full rounded-xl border bg-card px-2 py-1.5"
+                          />
+                        </div>
+                      )}
+                      {effectiveOverallTotal -
+                        (directPaidAmount !== null
+                          ? directPaidAmount
+                          : effectiveOverallTotal) >
+                        0 && (
+                        <div>
+                          <label className="font-semibold text-muted-foreground">
+                            Balance Due Date
+                          </label>
+                          <input
+                            type="date"
+                            value={directDueDate}
+                            onChange={(e) => setDirectDueDate(e.target.value)}
+                            className="mt-1 w-full rounded-xl border bg-card px-2 py-1.5"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
               <EditableAllocationPreview
                 compact
                 boxes={pricing.totalBoxes}
-                targetAmount={pricing.finalTotal}
+                targetAmount={allocationSourceTotal}
                 autoSplit={autoAllocationPreview}
                 foodOpenPct={data.settings.foodOpenPct}
                 foodReservePct={data.settings.foodReservePct}
@@ -1277,23 +2662,54 @@ export function QuotationGenerator({
                   variant="outline"
                   onClick={handleCreateQuotationPreview}
                 >
-                  <Eye className="h-4 w-4" /> Create Quotation
+                  <Eye className="h-4 w-4" /> Create Quotation / Preview
                 </Button>
-                <Button
-                  size="lg"
-                  onClick={() => handleFinalQuotationAndDownload(false)}
-                  disabled={busy}
-                >
-                  <Download className="h-4 w-4" /> Download Quotation (Save &amp; PDF)
-                </Button>
-                <Button
-                  size="md"
-                  variant="secondary"
-                  onClick={() => handleFinalQuotationAndDownload(true)}
-                  disabled={busy}
-                >
-                  <Sparkles className="h-4 w-4" /> Download Quotation + 6 Stickers
-                </Button>
+                {editingEnquiryRecord ? (
+                  <Button
+                    size="lg"
+                    onClick={handleSaveEditedEnquiry}
+                    disabled={busy}
+                  >
+                    <Save className="h-4 w-4" /> Save Changes
+                  </Button>
+                ) : entryMode === "direct" && directSaveToClient ? (
+                  <>
+                    <Button
+                      size="lg"
+                      onClick={() => handleSaveDirectClientFlow(false)}
+                      disabled={busy}
+                    >
+                      <UserCheck className="h-4 w-4" /> Save to Direct Client
+                    </Button>
+                    <Button
+                      size="md"
+                      variant="secondary"
+                      onClick={() => handleSaveDirectClientFlow(true)}
+                      disabled={busy}
+                    >
+                      <Sparkles className="h-4 w-4" /> Save Direct Client + Stickers
+                    </Button>
+                  </>
+                ) : (
+                  <>
+                    <Button
+                      size="lg"
+                      onClick={() => handleFinalQuotationAndDownload(false)}
+                      disabled={busy}
+                    >
+                      <Download className="h-4 w-4" /> Download Quotation (Save &amp; PDF)
+                    </Button>
+                    <Button
+                      size="md"
+                      variant="secondary"
+                      onClick={() => handleFinalQuotationAndDownload(true)}
+                      disabled={busy}
+                    >
+                      <Sparkles className="h-4 w-4" /> Download Quotation +{" "}
+                      {perBoxStickerItems.length} Stickers
+                    </Button>
+                  </>
+                )}
               </div>
             </div>
           </Card>
@@ -1328,7 +2744,7 @@ export function QuotationGenerator({
                 variant={previewMode === "stickers" ? "primary" : "outline"}
                 onClick={() => setPreviewMode("stickers")}
               >
-                6 Customer Stickers ({scaledMenu.length})
+                Customer Stickers ({perBoxStickerItems.length})
               </Button>
             </div>
           </div>
@@ -1345,20 +2761,32 @@ export function QuotationGenerator({
                     <span className="text-primary">{dietPreference}</span>
                   </div>
                   <div className="text-xs text-muted-foreground">
-                    {planType === "trial" ? "Trial Plan" : "Package"} ({durationDays} Days ·{" "}
-                    {schedule === "mon_to_sat" ? "Mon–Sat" : "Mon–Fri"}) ·{" "}
-                    {selectedMeals.map((m) => MEAL_LABEL_MAP[m]).join(", ")}
+                    {customerType === "box"
+                      ? `Box Type Package (${pricing.totalBoxes} boxes · ${durationDays} Days · ${
+                          schedule === "mon_to_sat" ? "Mon–Sat" : "Mon–Fri"
+                        })`
+                      : `${effectivePlanType === "trial" ? "Trial Plan" : "Package"} (${durationDays} Days · ${
+                          schedule === "mon_to_sat" ? "Mon–Sat" : "Mon–Fri"
+                        })`}{" "}
+                    ·{" "}
+                    {selectedMeals
+                      .map((m) =>
+                        customerType === "box" && (mealBoxCounts[m] || 1) > 1
+                          ? `${MEAL_LABEL_MAP[m]} x${mealBoxCounts[m]}`
+                          : MEAL_LABEL_MAP[m]
+                      )
+                      .join(", ")}
                   </div>
                 </div>
                 <div className="text-right">
-                  {pricing.discountAmount > 0 && (
+                  {pricing.discountAmount > 0 && editableOverallTotal === null && (
                     <div className="text-xs text-amber-700">
                       Original: {rupee(pricing.subtotal)} · Discount: -
                       {rupee(pricing.discountAmount)}
                     </div>
                   )}
                   <div className="text-2xl font-bold text-primary">
-                    {rupee(pricing.finalTotal)}
+                    {rupee(effectiveOverallTotal)}
                   </div>
                   <div className="text-[11px] text-muted-foreground">
                     Overall Plan Price
@@ -1395,89 +2823,152 @@ export function QuotationGenerator({
                 </div>
               </div>
 
-              {/* Client-Facing Page 8 Pricing Comparison Preview */}
-              <div className="overflow-hidden rounded-2xl border bg-card">
-                <table className="w-full text-right text-xs">
-                  <thead>
-                    <tr className="bg-forest text-forest-foreground">
-                      <th className="p-3 text-left">MEAL</th>
-                      <th className="p-3">
-                        <div className="text-amber-300">
-                          {planMatrix.trialDays}-DAY TRIAL
-                        </div>
-                        <div className="text-[10px] font-normal opacity-80">
-                          {planMatrix.trialDays}{" "}
-                          {planMatrix.trialDays === 1 ? "day" : "days"}
-                        </div>
-                      </th>
-                      <th className="p-3">
-                        <div className="text-amber-300">22 DAYS</div>
-                        <div className="text-[10px] font-normal opacity-80">
-                          Mon to Fri
-                        </div>
-                      </th>
-                      <th className="p-3">
-                        <div className="text-amber-300">26 DAYS</div>
-                        <div className="text-[10px] font-normal opacity-80">
-                          Mon to Sat
-                        </div>
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(
-                      [
-                        ["breakfast", "Breakfast", "8 - 9 AM", planMatrix.breakfast],
-                        ["lunch", "Lunch", "1 - 2 PM", planMatrix.lunch],
-                        ["dinner", "Dinner", "8 - 9 PM", planMatrix.dinner],
-                      ] as const
-                    )
-                      .filter(([key]) => planMatrix.selectedMeals.includes(key))
-                      .map(([key, lbl, fixedWindow, vals]) => (
-                        <tr key={key} className="border-b">
+              {/* Client-Facing Pricing Preview */}
+              {customerType === "box" ? (
+                <div className="overflow-hidden rounded-2xl border bg-card">
+                  <table className="w-full text-right text-xs">
+                    <thead>
+                      <tr className="bg-forest text-forest-foreground">
+                        <th className="p-3 text-left">MEAL</th>
+                        <th className="p-3">BOXES / DAY</th>
+                        <th className="p-3">TOTAL BOXES</th>
+                        <th className="p-3">RATE / BOX</th>
+                        <th className="p-3">PLAN AMOUNT</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {boxPlanBreakdown.map((row) => (
+                        <tr key={row.mealType} className="border-b">
                           <td className="p-3 text-left">
-                            <div className="font-bold">{lbl}</div>
+                            <div className="font-bold">{row.mealName}</div>
                             <div className="text-[10px] text-muted-foreground">
-                              Delivered {fixedWindow}
+                              {durationDays} Days ·{" "}
+                              {schedule === "mon_to_sat" ? "Mon–Sat" : "Mon–Fri"}
                             </div>
                           </td>
-                          <td className="p-3 text-sm font-bold text-primary">
-                            ₹{vals.trial.toLocaleString("en-IN")}
+                          <td className="p-3 text-sm font-semibold">
+                            {row.boxesPerDay}
+                          </td>
+                          <td className="p-3 text-sm font-semibold">
+                            {row.totalMealBoxes}
+                          </td>
+                          <td className="p-3 text-sm text-muted-foreground">
+                            {rupee(row.effectiveRatePerBox)}
                           </td>
                           <td className="p-3 text-sm font-bold text-primary">
-                            ₹{vals.days22.toLocaleString("en-IN")}
-                          </td>
-                          <td className="p-3 text-sm font-bold text-primary">
-                            ₹{vals.days26.toLocaleString("en-IN")}
+                            ₹{row.planAmount.toLocaleString("en-IN")}
                           </td>
                         </tr>
                       ))}
-                    <tr className="bg-accent/50 font-bold text-primary">
-                      <td className="p-3 text-left">
-                        <div>
-                          {planMatrix.selectedMeals.length === 3
-                            ? "All 3 Meals"
-                            : `Total (${planMatrix.selectedMeals.map((m) => MEAL_LABEL_MAP[m]).join(" + ")})`}
-                        </div>
-                        <div className="text-[10px] font-normal text-muted-foreground">
-                          {planMatrix.selectedMeals.length === 3
-                            ? "Breakfast + Lunch + Dinner"
-                            : `${planMatrix.selectedMeals.length} Selected ${planMatrix.selectedMeals.length === 1 ? "Meal" : "Meals"}`}
-                        </div>
-                      </td>
-                      <td className="p-3 text-base">
-                        ₹{planMatrix.selectedTotal.trial.toLocaleString("en-IN")}
-                      </td>
-                      <td className="p-3 text-base">
-                        ₹{planMatrix.selectedTotal.days22.toLocaleString("en-IN")}
-                      </td>
-                      <td className="p-3 text-base">
-                        ₹{planMatrix.selectedTotal.days26.toLocaleString("en-IN")}
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
+                      <tr className="bg-accent/50 font-bold text-primary">
+                        <td className="p-3 text-left">
+                          <div>
+                            Total Box Plan ({durationDays} Days · {pricing.totalBoxes}{" "}
+                            Boxes)
+                          </div>
+                          <div className="text-[10px] font-normal text-muted-foreground">
+                            1-box/meal reference — 6d:{" "}
+                            {rupee(planMatrix.selectedTotal.trial)} · 22d:{" "}
+                            {rupee(planMatrix.selectedTotal.days22)} · 26d:{" "}
+                            {rupee(planMatrix.selectedTotal.days26)}
+                          </div>
+                        </td>
+                        <td className="p-3 text-base">{dailyBoxes}/d</td>
+                        <td className="p-3 text-base">{pricing.totalBoxes}</td>
+                        <td className="p-3 text-sm">
+                          {rupee(effectivePerBoxPrice)}
+                        </td>
+                        <td className="p-3 text-base">
+                          ₹{effectiveOverallTotal.toLocaleString("en-IN")}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div className="overflow-hidden rounded-2xl border bg-card">
+                  <table className="w-full text-right text-xs">
+                    <thead>
+                      <tr className="bg-forest text-forest-foreground">
+                        <th className="p-3 text-left">MEAL</th>
+                        <th className="p-3">
+                          <div className="text-amber-300">
+                            {planMatrix.trialDays}-DAY TRIAL
+                          </div>
+                          <div className="text-[10px] font-normal opacity-80">
+                            {planMatrix.trialDays}{" "}
+                            {planMatrix.trialDays === 1 ? "day" : "days"}
+                          </div>
+                        </th>
+                        <th className="p-3">
+                          <div className="text-amber-300">22 DAYS</div>
+                          <div className="text-[10px] font-normal opacity-80">
+                            Mon to Fri
+                          </div>
+                        </th>
+                        <th className="p-3">
+                          <div className="text-amber-300">26 DAYS</div>
+                          <div className="text-[10px] font-normal opacity-80">
+                            Mon to Sat
+                          </div>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(
+                        [
+                          ["breakfast", "Breakfast", "8 - 9 AM", planMatrix.breakfast],
+                          ["lunch", "Lunch", "1 - 2 PM", planMatrix.lunch],
+                          ["dinner", "Dinner", "8 - 9 PM", planMatrix.dinner],
+                        ] as const
+                      )
+                        .filter(([key]) => planMatrix.selectedMeals.includes(key))
+                        .map(([key, lbl, fixedWindow, vals]) => (
+                          <tr key={key} className="border-b">
+                            <td className="p-3 text-left">
+                              <div className="font-bold">{lbl}</div>
+                              <div className="text-[10px] text-muted-foreground">
+                                Delivered {fixedWindow}
+                              </div>
+                            </td>
+                            <td className="p-3 text-sm font-bold text-primary">
+                              ₹{vals.trial.toLocaleString("en-IN")}
+                            </td>
+                            <td className="p-3 text-sm font-bold text-primary">
+                              ₹{vals.days22.toLocaleString("en-IN")}
+                            </td>
+                            <td className="p-3 text-sm font-bold text-primary">
+                              ₹{vals.days26.toLocaleString("en-IN")}
+                            </td>
+                          </tr>
+                        ))}
+                      <tr className="bg-accent/50 font-bold text-primary">
+                        <td className="p-3 text-left">
+                          <div>
+                            {planMatrix.selectedMeals.length === 3
+                              ? "All 3 Meals"
+                              : `Total (${planMatrix.selectedMeals.map((m) => MEAL_LABEL_MAP[m]).join(" + ")})`}
+                          </div>
+                          <div className="text-[10px] font-normal text-muted-foreground">
+                            {planMatrix.selectedMeals.length === 3
+                              ? "Breakfast + Lunch + Dinner"
+                              : `${planMatrix.selectedMeals.length} Selected ${planMatrix.selectedMeals.length === 1 ? "Meal" : "Meals"}`}
+                          </div>
+                        </td>
+                        <td className="p-3 text-base">
+                          ₹{planMatrix.selectedTotal.trial.toLocaleString("en-IN")}
+                        </td>
+                        <td className="p-3 text-base">
+                          ₹{planMatrix.selectedTotal.days22.toLocaleString("en-IN")}
+                        </td>
+                        <td className="p-3 text-base">
+                          ₹{planMatrix.selectedTotal.days26.toLocaleString("en-IN")}
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              )}
 
               <div className="rounded-xl border border-primary/20 bg-card p-3.5 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2339,6 +3830,8 @@ export function QuotationGenerator({
                       phone: phone || "—",
                       goal,
                       scaledMenu,
+                      meals: buildMealSlots(),
+                      mealBoxCounts: activeBoxCountsParam,
                     })
                   }
                 >
@@ -2346,13 +3839,15 @@ export function QuotationGenerator({
                 </Button>
               </div>
               <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                {scaledMenu.map((m) => (
+                {perBoxStickerItems.map((item) => (
                   <StickerCard
-                    key={`${m.day}-${m.meal}`}
+                    key={`${item.meal.day}-${item.meal.meal}-${item.boxNumber}`}
                     customerName={name || "Customer"}
                     phone={phone || "—"}
                     goal={goal}
-                    meal={m}
+                    meal={item.meal}
+                    boxNumber={item.boxNumber}
+                    boxTotal={item.boxTotal}
                   />
                 ))}
               </div>

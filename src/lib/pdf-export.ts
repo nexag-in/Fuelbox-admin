@@ -18,12 +18,14 @@ import {
 import {
   TFB_STICKER_PHONE,
   TFB_STICKER_TAGLINE,
+  expandMenuForPerBoxStickers,
   formatStickerGoalLabel,
   formatStickerIngredientsLine,
   formatStickerSlotLabel,
 } from "@/components/shared/StickerCard";
 import type { MealType } from "./master-menu";
 import type { ScaledMeal, ThreeTierPlanPrices } from "./scaling";
+import type { MealSlot } from "./schedule";
 
 export interface ClientQuotationPdfInput {
   customerName: string;
@@ -625,6 +627,8 @@ export async function downloadCustomerStickersPdf(params: {
   phone?: string;
   goal?: string;
   scaledMenu: ScaledMeal[];
+  meals?: MealSlot[];
+  mealBoxCounts?: Partial<Record<MealType, number>>;
 }) {
   const logoImg = await loadHtmlImage(fuelboxLogoUrl);
   const doc = new jsPDF({ unit: "pt", format: "a4" });
@@ -637,8 +641,13 @@ export async function downloadCustomerStickersPdf(params: {
 
   const clientTitle = (params.customerName || "Customer").trim();
   const goalLabel = formatStickerGoalLabel(params.goal);
+  const expanded = expandMenuForPerBoxStickers(
+    params.scaledMenu,
+    params.meals,
+    params.mealBoxCounts
+  );
 
-  params.scaledMenu.forEach((meal, idx) => {
+  expanded.forEach(({ meal, boxNumber, boxTotal }, idx) => {
     const slot = idx % 6;
     if (idx > 0 && slot === 0) doc.addPage();
 
@@ -684,10 +693,14 @@ export async function downloadCustomerStickersPdf(params: {
     doc.text(clientTitle, x + 10, y + 58);
 
     const slotLabel = formatStickerSlotLabel(meal.meal);
+    const slotText =
+      boxTotal && boxTotal > 1 && boxNumber
+        ? `${slotLabel} · BOX ${boxNumber}/${boxTotal}`
+        : slotLabel;
     doc.setFont("helvetica", "bold");
-    doc.setFontSize(8);
+    doc.setFontSize(boxTotal && boxTotal > 1 ? 7 : 8);
     doc.setTextColor(25, 66, 44);
-    doc.text(slotLabel, x + cardW - 25, y + 58, { align: "right" });
+    doc.text(slotText, x + cardW - 25, y + 58, { align: "right" });
 
     doc.setDrawColor(25, 107, 59);
     doc.setFillColor(25, 107, 59);

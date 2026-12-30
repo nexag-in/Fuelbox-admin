@@ -1604,6 +1604,28 @@ export function evaluateDayTargetMatch(params: {
   };
 }
 
+export function buildManualFixedSixDayMenu(
+  masterMenu: MasterMeal[]
+): ScaledMeal[] {
+  return masterMenu.map((m) => ({
+    day: m.day,
+    dayIndex: m.dayIndex,
+    meal: m.meal,
+    mealLabel: m.mealLabel,
+    title: m.title,
+    baseCost: m.baseCost,
+    scaledCost: m.baseCost,
+    baseMacros: { ...m.macros },
+    scaledMacros: { ...m.macros },
+    ingredients: m.ingredients.map((i) => ({
+      ...i,
+      scaledQty: i.qty,
+      scaledCost: i.baseCost,
+      isScaled: false,
+    })),
+  }));
+}
+
 export function calculateScaledPricing(params: {
   scaledMenu: ScaledMeal[];
   selectedMeals: MealType[];
@@ -1614,6 +1636,8 @@ export function calculateScaledPricing(params: {
   deliveryPerBox: number;
   discountType: "none" | "percent" | "flat";
   discountValue: number;
+  mealBoxCounts?: Partial<Record<MealType, number>>;
+  totalBoxesOverride?: number;
 }) {
   const activeDays =
     params.schedule === "mon_to_fri" ? DAYS_OF_WEEK.slice(0, 5) : DAYS_OF_WEEK;
@@ -1621,15 +1645,30 @@ export function calculateScaledPricing(params: {
     (m) => activeDays.includes(m.day) && params.selectedMeals.includes(m.meal)
   );
 
+  const boxWeightForMeal = (meal: MealType) =>
+    Math.max(1, Math.round(Number(params.mealBoxCounts?.[meal] ?? 1)));
+
+  const dailyBoxes = Math.max(
+    1,
+    params.selectedMeals.reduce((s, m) => s + boxWeightForMeal(m), 0)
+  );
+
+  const weightedCostSum = activeMeals.reduce(
+    (s, m) => s + m.scaledCost * boxWeightForMeal(m.meal),
+    0
+  );
+  const weightedCountSum = activeMeals.reduce(
+    (s, m) => s + boxWeightForMeal(m.meal),
+    0
+  );
+
   const avgFoodPerBox =
-    activeMeals.length > 0
-      ? roundMoney(
-          activeMeals.reduce((s, m) => s + m.scaledCost, 0) / activeMeals.length
-        )
-      : 0;
+    weightedCountSum > 0 ? roundMoney(weightedCostSum / weightedCountSum) : 0;
 
   const totalBoxes =
-    Math.max(1, params.durationDays) * Math.max(1, params.selectedMeals.length);
+    params.totalBoxesOverride != null
+      ? Math.max(1, Math.round(params.totalBoxesOverride))
+      : Math.max(1, params.durationDays) * dailyBoxes;
   const totalFoodCost = roundMoney(avgFoodPerBox * totalBoxes);
   const totalProductCost = roundMoney(params.productPerBox * totalBoxes);
   const totalProfit = roundMoney(params.profitPerBox * totalBoxes);
@@ -1682,6 +1721,7 @@ export function calculateThreeTierPlanMatrix(params: {
   deliveryPerBox: number;
   discountType: "none" | "percent" | "flat";
   discountValue: number;
+  mealBoxCounts?: Partial<Record<MealType, number>>;
 }): ThreeTierPlanPrices {
   const safeTrialDays = Math.max(1, Math.min(26, Math.round(params.trialDays || 6)));
   const orderedMeals: MealType[] = ["breakfast", "lunch", "dinner"];
@@ -1705,6 +1745,7 @@ export function calculateThreeTierPlanMatrix(params: {
         discountType:
           params.discountType === "percent" ? "percent" : "none",
         discountValue: params.discountValue,
+        mealBoxCounts: params.mealBoxCounts,
       }).finalTotal;
 
     const vals: Record<MealType, number> = {

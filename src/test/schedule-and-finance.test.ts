@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   calculatePaymentSplit,
+  DEFAULT_ALLOCATION_SETTINGS,
   isProfitLinkedExpenseFor,
   PROFIT_CATEGORIES,
   resolvePaymentSplit,
@@ -11,12 +12,20 @@ import {
   getPaymentEntryEditSnapshot,
   parsePaymentEntryNotes,
 } from "../lib/supabase-data";
+import { computeEodSummary } from "../lib/eod-report";
 import {
+  allocateTotalBoxesBySlot,
   buildPlanDays,
+  buildSubscriptionPlanDays,
   carryForwardDate,
+  computeBoxTypeSubscriptionStats,
   computeEndDate,
+  dailyPlannedBoxes,
   endWithCarry,
+  getDeliveredBoxCount,
+  isBoxTypeSubscription,
   kitchenMealsForDay,
+  slotBoxCount,
   type MealLogRecord,
 } from "../lib/schedule";
 
@@ -235,5 +244,294 @@ describe("Schedule Carry-Forward & 70/30 Financial Split", () => {
       kind: "blocked",
       message: "Insufficient amount to add this expense.",
     });
+  });
+
+  it("handles Box Type multi-box counts and partial delivered counts in EOD", () => {
+    const meals = [
+      { meal: "Lunch" as const, time: "12:30 PM", boxes: 3 },
+      { meal: "Dinner" as const, time: "07:30 PM", boxes: 2 },
+    ];
+    expect(slotBoxCount(meals[0])).toBe(3);
+    expect(dailyPlannedBoxes(meals)).toBe(5);
+    expect(
+      isBoxTypeSubscription({
+        meals,
+        target_macros: { customerType: "box" },
+      })
+    ).toBe(true);
+
+    const sub = {
+      id: "sub-box-1",
+      client_id: "c-box-1",
+      type: "package" as const,
+      goal: "Healthy Meal",
+      meals,
+      schedule: "mon_to_sat" as const,
+      duration_days: 6,
+      start_date: "2026-11-16",
+      base_end_date: "2026-11-21",
+      end_date: "2026-11-21",
+      converted_from: null,
+      package_amount: 10000,
+      product_rate: 15,
+      delivery_rate: 25,
+      profit_rate: 100,
+      notes: "",
+      created_at: "2026-11-16T00:00:00Z",
+      target_macros: {
+        customerType: "box",
+        deliveredCounts: {
+          "2026-11-16|lunch": 2,
+        },
+      },
+      scaled_menu: [],
+      status: "active" as const,
+    };
+
+    expect(getDeliveredBoxCount(sub, "2026-11-16", "lunch", "delivered")).toBe(2);
+    expect(getDeliveredBoxCount(sub, "2026-11-16", "dinner", "delivered")).toBe(2);
+    expect(getDeliveredBoxCount(sub, "2026-11-16", "lunch", "upcoming")).toBe(0);
+
+    const eod = computeEodSummary(
+      {
+        enquiries: [],
+        clients: [
+          {
+            id: "c-box-1",
+            code: "TFBC099",
+            name: "Box Client",
+            phone: "9876543210",
+            address: "Coimbatore",
+            height_cm: 0,
+            weight_kg: 0,
+            goal: "Healthy Meal",
+            activity: "Sedentary",
+            lead_source: "Direct",
+            lead_source_detail: "",
+            status: "active",
+            enquiry_id: null,
+            created_at: "2026-11-16T00:00:00Z",
+          },
+        ],
+        subscriptions: [sub],
+        mealLogs: [
+          {
+            id: "ml-1",
+            subscription_id: "sub-box-1",
+            client_id: "c-box-1",
+            log_date: "2026-11-16",
+            meal_type: "lunch",
+            status: "delivered",
+            action_type: null,
+            is_carry_forward: false,
+          },
+          {
+            id: "ml-2",
+            subscription_id: "sub-box-1",
+            client_id: "c-box-1",
+            log_date: "2026-11-16",
+            meal_type: "dinner",
+            status: "delivered",
+            action_type: null,
+            is_carry_forward: false,
+          },
+        ],
+        payments: [],
+        paymentEntries: [],
+        paymentAllocations: [],
+        expenses: [],
+        manualIncome: [],
+        unlockRequests: [],
+        dailyChecklists: [],
+        auditLogs: [],
+        skipRequests: [],
+        masterMenu: [],
+        foodItems: [],
+        openingBalances: {},
+        settings: DEFAULT_ALLOCATION_SETTINGS,
+        accountSummaries: {
+          product: { opening: 0, allocated: 0, expenses: 0, balance: 0, purchases: 0 },
+          delivery: { opening: 0, allocated: 0, expenses: 0, balance: 0, purchases: 0 },
+          profit: { opening: 0, allocated: 0, manualIncome: 0, expenses: 0, balance: 0, purchases: 0 },
+          foodOpen: { opening: 0, allocated: 0, expenses: 0, balance: 0, purchases: 0 },
+          foodReserve: {
+            opening: 0,
+            allocated: 0,
+            unlockedTotal: 0,
+            reserveExpenses: 0,
+            unlockedAvailable: 0,
+            lockedBalance: 0,
+          },
+        },
+      },
+      "2026-11-16"
+    );
+
+    expect(eod.deliveredLunch).toBe(2);
+    expect(eod.deliveredDinner).toBe(2);
+    expect(eod.deliveredTotal).toBe(4);
+
+    // Per-meal Box Type breakdown reconciles total, delivered, and remaining accurately
+    const boxStats = computeBoxTypeSubscriptionStats(sub, [
+      {
+        id: "ml-1",
+        subscription_id: "sub-box-1",
+        client_id: "c-box-1",
+        log_date: "2026-11-16",
+        meal_type: "lunch",
+        status: "delivered",
+        action_type: null,
+        is_carry_forward: false,
+      },
+      {
+        id: "ml-2",
+        subscription_id: "sub-box-1",
+        client_id: "c-box-1",
+        log_date: "2026-11-16",
+        meal_type: "dinner",
+        status: "delivered",
+        action_type: null,
+        is_carry_forward: false,
+      },
+    ]);
+    expect(boxStats.totalBoxes).toBe(30);
+    expect(boxStats.deliveredBoxes).toBe(4);
+    expect(boxStats.remainingBoxes).toBe(26);
+    expect(boxStats.byMeal.Breakfast.boxesPerDay).toBe(0);
+    expect(boxStats.byMeal.Lunch).toMatchObject({
+      boxesPerDay: 3,
+      totalBoxes: 18,
+      deliveredBoxes: 2,
+      remainingBoxes: 16,
+    });
+    expect(boxStats.byMeal.Dinner).toMatchObject({
+      boxesPerDay: 2,
+      totalBoxes: 12,
+      deliveredBoxes: 2,
+      remainingBoxes: 10,
+    });
+
+    // Sequential total cap reconciles even when totalBoxes is not divisible by dailyBoxes
+    expect(allocateTotalBoxesBySlot(meals, 12, 3)).toEqual({
+      Breakfast: 0,
+      Lunch: 8,
+      Dinner: 4,
+    });
+  });
+
+  it("caps partial final days, hides 0-box slots, and carries forward exact partial delivery remainders", () => {
+    const boxSub = {
+      id: "sub-cap-130",
+      client_id: "c-cap",
+      type: "package" as const,
+      goal: "Weight Loss",
+      meals: [
+        { meal: "Breakfast" as const, time: "07:30 AM", boxes: 15 },
+        { meal: "Lunch" as const, time: "12:30 PM", boxes: 8 },
+        { meal: "Dinner" as const, time: "07:30 PM", boxes: 8 },
+      ],
+      schedule: "mon_to_sat" as const,
+      duration_days: 5,
+      start_date: "2026-12-30",
+      base_end_date: "2027-01-04",
+      end_date: "2027-01-05",
+      converted_from: null,
+      package_amount: 30412.2,
+      product_rate: 15,
+      delivery_rate: 25,
+      profit_rate: 100,
+      notes: "",
+      created_at: "2026-12-30T00:00:00Z",
+      target_macros: {
+        customerType: "box",
+        totalBoxes: 130,
+        deliveredCounts: {
+          "2026-12-30|breakfast": 14,
+        },
+        carryForwardBoxes: {
+          "2027-01-05|breakfast": 1,
+        },
+        carryForwardLinks: {
+          "2026-12-30|breakfast": "2027-01-05",
+        },
+      },
+      scaled_menu: [],
+      status: "active" as const,
+    };
+
+    const logs: MealLogRecord[] = [
+      {
+        id: "l1",
+        subscription_id: "sub-cap-130",
+        client_id: "c-cap",
+        log_date: "2026-12-30",
+        meal_type: "breakfast",
+        status: "delivered",
+        action_type: null,
+        is_carry_forward: false,
+      },
+      {
+        id: "l2",
+        subscription_id: "sub-cap-130",
+        client_id: "c-cap",
+        log_date: "2027-01-05",
+        meal_type: "breakfast",
+        status: "scheduled",
+        action_type: "skip",
+        is_carry_forward: true,
+      },
+    ];
+
+    const days = buildSubscriptionPlanDays(boxSub, logs);
+    // Day 1 stays 15 planned (14 delivered); Days 2-4 untouched at 15/8/8
+    expect(days[0].meals[0]).toMatchObject({
+      meal: "Breakfast",
+      plannedBoxes: 15,
+      deliveredBoxes: 14,
+    });
+    expect(days[1].meals.map((m) => [m.meal, m.plannedBoxes])).toEqual([
+      ["Breakfast", 15],
+      ["Lunch", 8],
+      ["Dinner", 8],
+    ]);
+
+    // Day 5 (2027-01-04) shows ONLY the remaining 6 Breakfast boxes; Lunch & Dinner (0 boxes) are hidden
+    const day5 = days.find((d) => d.date === "2027-01-04")!;
+    expect(day5.meals.map((m) => [m.meal, m.plannedBoxes])).toEqual([
+      ["Breakfast", 6],
+    ]);
+
+    // Carry-forward Day 6 (2027-01-05) carries ONLY the 1 remaining Breakfast box, not 15
+    const day6 = days.find((d) => d.date === "2027-01-05")!;
+    expect(day6.carry).toBe(true);
+    expect(day6.meals.map((m) => [m.meal, m.plannedBoxes])).toEqual([
+      ["Breakfast", 1],
+    ]);
+
+    // Totals & remaining balance match across Breakfast + Lunch + Dinner and Got never exceeds Total
+    const stats = computeBoxTypeSubscriptionStats(boxSub, logs);
+    expect(stats.totalBoxes).toBe(130);
+    expect(stats.deliveredBoxes).toBe(14);
+    expect(stats.remainingBoxes).toBe(116);
+    expect(stats.byMeal.Breakfast).toMatchObject({
+      totalBoxes: 66,
+      deliveredBoxes: 14,
+      remainingBoxes: 52,
+    });
+    expect(stats.byMeal.Lunch).toMatchObject({
+      totalBoxes: 32,
+      deliveredBoxes: 0,
+      remainingBoxes: 32,
+    });
+    expect(stats.byMeal.Dinner).toMatchObject({
+      totalBoxes: 32,
+      deliveredBoxes: 0,
+      remainingBoxes: 32,
+    });
+    expect(
+      stats.byMeal.Breakfast.remainingBoxes +
+        stats.byMeal.Lunch.remainingBoxes +
+        stats.byMeal.Dinner.remainingBoxes
+    ).toBe(stats.remainingBoxes);
   });
 });

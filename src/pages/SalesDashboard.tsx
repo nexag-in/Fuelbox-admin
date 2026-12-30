@@ -268,6 +268,10 @@ export function SalesDashboard({
                 <QuotationGenerator
                   data={data}
                   onSaved={() => navigate("/sales/enquiries")}
+                  onDirectSaved={(cid) => {
+                    setSelectedClientId(cid);
+                    navigate("/sales/clients");
+                  }}
                 />
               </div>
             }
@@ -282,6 +286,9 @@ export function SalesDashboard({
                 />
                 <EnquiryListAndConversion
                   data={data}
+                  onEditEnquiry={(enq) =>
+                    navigate(`/sales/new-client?editEnquiry=${enq.id}`)
+                  }
                   onConverted={(cid) => {
                     setSelectedClientId(cid);
                     navigate("/sales/clients");

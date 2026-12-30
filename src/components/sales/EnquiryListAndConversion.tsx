@@ -1,7 +1,17 @@
 import React, { useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { ArrowRightCircle, Calendar, Edit3, Filter, RefreshCw, Search, Trash2 } from "lucide-react";
+import {
+  ArrowRightCircle,
+  Calendar,
+  Download,
+  Edit3,
+  Filter,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
 import {
   calculatePaymentSplit,
   defaultProfitPerBox,
@@ -15,10 +25,15 @@ import {
 } from "@/components/shared/EditableAllocationPreview";
 import { DAYS_OF_WEEK, MEAL_LABEL_MAP, type MealType } from "@/lib/master-menu";
 import {
+  downloadClientQuotationPdf,
+  downloadCustomerStickersPdf,
+} from "@/lib/pdf-export";
+import {
   ACTIVITY_OPTIONS,
   adaptMenuForDiet,
   buildScaledSixDayMenu,
   calculateScaledPricing,
+  calculateThreeTierPlanMatrix,
   forecastKeyRawMaterials,
   scaleMealToTarget,
   type ActivityLevel,
@@ -29,6 +44,7 @@ import {
 import {
   addDays,
   computeEndDate,
+  dailyPlannedBoxes,
   ddmmyyyy,
   DEFAULT_MEAL_SLOTS,
   todayISO,
@@ -46,12 +62,58 @@ import { Badge, Button, Card, Modal } from "../ui";
 
 type DatePreset = "all" | "today" | "yesterday" | "week" | "month" | "custom";
 
+function resolveEnquiryScaledMenu(
+  enq: EnquiryRecord,
+  data: TfbData
+): ScaledMeal[] {
+  const selectedMeals = (enq.meals || []).map(
+    (m) => m.meal.toLowerCase() as MealType
+  );
+  if (enq.scaled_menu && enq.scaled_menu.length > 0) {
+    return enq.scaled_menu;
+  }
+  const dietPref =
+    (enq.custom_meal_targets?.dietPreference as DietPreference) || "Non-Veg";
+  return buildScaledSixDayMenu(
+    {
+      selectedMeals:
+        selectedMeals.length > 0 ? selectedMeals : ["breakfast", "lunch", "dinner"],
+      dailyTarget: {
+        protein: enq.target_protein || 0,
+        carbs: enq.target_carbs || 0,
+        fat: enq.target_fat || 0,
+        fiber: enq.target_fiber || 0,
+        calories: enq.target_calories || 0,
+      },
+      customize: enq.split_mode === "custom",
+      goal: (enq.goal as Goal) || "Weight Loss",
+      dietPreference: dietPref,
+      customTargets: enq.custom_meal_targets || {},
+    },
+    data.masterMenu
+  );
+}
+
+function resolveEnquiryMealBoxCounts(
+  enq: EnquiryRecord
+): Partial<Record<MealType, number>> | undefined {
+  if (enq.custom_meal_targets?.customerType !== "box") return undefined;
+  const counts: Partial<Record<MealType, number>> = {};
+  for (const sl of enq.meals || []) {
+    const k = sl.meal.toLowerCase() as MealType;
+    counts[k] = Math.max(1, Math.round(sl.boxes || 1));
+  }
+  return counts;
+}
+
 export function EnquiryListAndConversion({
   data,
   onConverted,
+  onEditEnquiry,
 }: {
   data: TfbData;
   onConverted?: (clientId: string) => void;
+  onEditEnquiry?: (enquiry: EnquiryRecord) => void;
 }) {
   const qc = useQueryClient();
   const [preset, setPreset] = useState<DatePreset>("all");
@@ -66,6 +128,63 @@ export function EnquiryListAndConversion({
   );
   const [deleteTarget, setDeleteTarget] = useState<EnquiryRecord | null>(null);
   const [deleting, setDeleting] = useState(false);
+
+  async function handleDownloadEnquiryQuotation(enq: EnquiryRecord) {
+    try {
+      const selectedMeals = (enq.meals || []).map(
+        (m) => m.meal.toLowerCase() as MealType
+      );
+      const dietPref =
+        (enq.custom_meal_targets?.dietPreference as DietPreference) || "Non-Veg";
+      const menuForPdf = resolveEnquiryScaledMenu(enq, data);
+      const matrix = calculateThreeTierPlanMatrix({
+        scaledMenu: menuForPdf,
+        selectedMeals:
+          selectedMeals.length > 0 ? selectedMeals : ["breakfast", "lunch", "dinner"],
+        trialDays: enq.plan_type === "trial" ? enq.duration_days || 6 : 6,
+        productPerBox: enq.product_cost_per_box || data.settings.productPerBox,
+        profitPerBox: enq.profit_per_box || 100,
+        deliveryPerBox: enq.delivery_cost_per_box || data.settings.deliveryPerBox,
+        discountType: enq.discount_type || "none",
+        discountValue: enq.discount_value || 0,
+      });
+      await downloadClientQuotationPdf({
+        customerName: enq.name,
+        age: 25,
+        heightCm: enq.height_cm ?? 0,
+        weightKg: enq.weight_kg ?? 0,
+        phone: enq.phone,
+        address: enq.address,
+        location: String(enq.custom_meal_targets?.location || ""),
+        goal: (enq.goal as Goal) || "Weight Loss",
+        dietPreference: dietPref,
+        selectedMeals:
+          selectedMeals.length > 0 ? selectedMeals : ["breakfast", "lunch", "dinner"],
+        planMatrix: matrix,
+      });
+      toast.success(`Downloaded quotation PDF for ${enq.name}.`);
+    } catch (e: any) {
+      toast.error(e.message || "Failed to generate quotation PDF");
+    }
+  }
+
+  async function handleDownloadEnquiryStickers(enq: EnquiryRecord) {
+    try {
+      const menuForStickers = resolveEnquiryScaledMenu(enq, data);
+      const mealBoxCounts = resolveEnquiryMealBoxCounts(enq);
+      await downloadCustomerStickersPdf({
+        customerName: enq.name,
+        phone: enq.phone,
+        goal: enq.goal,
+        scaledMenu: menuForStickers,
+        meals: enq.meals,
+        mealBoxCounts,
+      });
+      toast.success(`Downloaded stickers PDF for ${enq.name}.`);
+    } catch (e: any) {
+      toast.error(e.message || "Failed to generate stickers PDF");
+    }
+  }
 
   async function confirmDeleteEnquiry() {
     if (!deleteTarget) return;
@@ -267,7 +386,29 @@ export function EnquiryListAndConversion({
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() => setEditingEnquiry(enq)}
+                          onClick={() => handleDownloadEnquiryQuotation(enq)}
+                          title="Download Quotation PDF"
+                        >
+                          <Download className="h-3.5 w-3.5" /> Quotation
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => handleDownloadEnquiryStickers(enq)}
+                          title="Download Stickers PDF"
+                        >
+                          <Sparkles className="h-3.5 w-3.5" /> Stickers
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            if (onEditEnquiry) {
+                              onEditEnquiry(enq);
+                            } else {
+                              setEditingEnquiry(enq);
+                            }
+                          }}
                         >
                           <Edit3 className="h-3.5 w-3.5" /> Edit
                         </Button>
@@ -306,6 +447,13 @@ export function EnquiryListAndConversion({
           enquiry={selectedEnquiry}
           data={data}
           onClose={() => setSelectedEnquiry(null)}
+          onEditEnquiry={onEditEnquiry}
+          onDownloadQuotation={() =>
+            handleDownloadEnquiryQuotation(selectedEnquiry)
+          }
+          onDownloadStickers={() =>
+            handleDownloadEnquiryStickers(selectedEnquiry)
+          }
           onConverted={(cid) => {
             setSelectedEnquiry(null);
             onConverted?.(cid);
@@ -366,11 +514,17 @@ function ConvertEnquiryModal({
   data,
   onClose,
   onConverted,
+  onEditEnquiry,
+  onDownloadQuotation,
+  onDownloadStickers,
 }: {
   enquiry: EnquiryRecord;
   data: TfbData;
   onClose: () => void;
   onConverted: (clientId: string) => void;
+  onEditEnquiry?: (enquiry: EnquiryRecord) => void;
+  onDownloadQuotation?: () => void;
+  onDownloadStickers?: () => void;
 }) {
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
@@ -429,6 +583,19 @@ function ConvertEnquiryModal({
     ).filter((x): x is ScaledMeal => Boolean(x));
   }, [data.masterMenu, enquiry]);
 
+  const isBoxType = enquiry.custom_meal_targets?.customerType === "box";
+  const boxCountsMap = useMemo(() => {
+    if (!isBoxType) return undefined;
+    const map: Partial<Record<MealType, number>> = {};
+    for (const sl of confirmedMeals) {
+      map[sl.meal.toLowerCase() as MealType] = Math.max(1, sl.boxes || 1);
+    }
+    return map;
+  }, [isBoxType, confirmedMeals]);
+  const storedTotalBoxes = isBoxType
+    ? Number(enquiry.custom_meal_targets?.totalBoxes) || undefined
+    : undefined;
+
   function computePricingTotal(
     mealsList: MealSlot[],
     daysVal: number,
@@ -437,6 +604,14 @@ function ConvertEnquiryModal({
     delVal: number,
     profVal: number
   ) {
+    const counts: Partial<Record<MealType, number>> | undefined = isBoxType
+      ? Object.fromEntries(
+          mealsList.map((sl) => [
+            sl.meal.toLowerCase() as MealType,
+            Math.max(1, sl.boxes || 1),
+          ])
+        )
+      : undefined;
     return calculateScaledPricing({
       scaledMenu: effectiveMenuForCalc,
       selectedMeals: mealsList.map(
@@ -449,6 +624,13 @@ function ConvertEnquiryModal({
       deliveryPerBox: delVal,
       discountType: enquiry.discount_type || "none",
       discountValue: enquiry.discount_value || 0,
+      mealBoxCounts: counts,
+      totalBoxesOverride:
+        storedTotalBoxes &&
+        daysVal === enquiry.duration_days &&
+        mealsList.length === enquiry.meals.length
+          ? storedTotalBoxes
+          : undefined,
     });
   }
 
@@ -504,7 +686,12 @@ function ConvertEnquiryModal({
 
   const endDate = computeEndDate(startDate, durationDays, schedule);
   const balanceAmount = Math.max(0, totalAmount - paidAmount);
-  const boxes = durationDays * Math.max(1, confirmedMeals.length);
+  const boxes =
+    storedTotalBoxes &&
+    durationDays === enquiry.duration_days &&
+    confirmedMeals.length === enquiry.meals.length
+      ? storedTotalBoxes
+      : durationDays * Math.max(1, dailyPlannedBoxes(confirmedMeals));
 
   const splitPreview = calculatePaymentSplit({
     amountPaid: paidAmount,
@@ -567,6 +754,12 @@ function ConvertEnquiryModal({
         schedule,
         durationDays,
         startDate,
+        totalBoxesOverride:
+          storedTotalBoxes &&
+          durationDays === enquiry.duration_days &&
+          confirmedMeals.length === enquiry.meals.length
+            ? storedTotalBoxes
+            : undefined,
         address: address.trim(),
         totalAmount,
         paidAmount,
@@ -598,6 +791,47 @@ function ConvertEnquiryModal({
       maxWidth="max-w-3xl"
     >
       <div className="space-y-4 text-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-muted/40 px-3 py-2">
+          <span className="text-xs text-muted-foreground">
+            {enquiry.phone} · {enquiry.goal}
+            {isBoxType ? " · Box Type Customer" : ""}
+          </span>
+          <div className="flex flex-wrap gap-1.5">
+            {onDownloadQuotation && (
+              <Button
+                size="sm"
+                variant="outline"
+                type="button"
+                onClick={onDownloadQuotation}
+              >
+                <Download className="h-3.5 w-3.5" /> Quotation
+              </Button>
+            )}
+            {onDownloadStickers && (
+              <Button
+                size="sm"
+                variant="outline"
+                type="button"
+                onClick={onDownloadStickers}
+              >
+                <Sparkles className="h-3.5 w-3.5" /> Stickers
+              </Button>
+            )}
+            {onEditEnquiry && (
+              <Button
+                size="sm"
+                variant="outline"
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onEditEnquiry(enquiry);
+                }}
+              >
+                <Edit3 className="h-3.5 w-3.5" /> Edit
+              </Button>
+            )}
+          </div>
+        </div>
         <div className="grid gap-3 sm:grid-cols-3">
           <div>
             <label className="text-xs font-semibold text-muted-foreground">

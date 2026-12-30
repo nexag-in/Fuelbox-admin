@@ -113,6 +113,10 @@ export function AdminDashboard({
             <QuotationGenerator
               data={data}
               onSaved={() => navigate("/admin/enquiries")}
+              onDirectSaved={(cid) => {
+                setSelectedClientId(cid);
+                navigate("/admin/clients");
+              }}
             />
           }
         />
@@ -121,6 +125,9 @@ export function AdminDashboard({
           element={
             <EnquiryListAndConversion
               data={data}
+              onEditEnquiry={(enq) =>
+                navigate(`/admin/new-client?editEnquiry=${enq.id}`)
+              }
               onConverted={(cid) => {
                 setSelectedClientId(cid);
                 navigate("/admin/clients");

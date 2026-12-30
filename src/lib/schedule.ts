@@ -7,6 +7,48 @@ export type DayMealStatus = "delivered" | "upcoming" | "skipped" | "rejected";
 export interface MealSlot {
   meal: MealName;
   time: string;
+  boxes?: number;
+}
+
+export function slotBoxCount(slot?: Pick<MealSlot, "boxes"> | null): number {
+  const n = Number(slot?.boxes ?? 1);
+  return Number.isFinite(n) && n >= 1 ? Math.round(n) : 1;
+}
+
+export function dailyPlannedBoxes(meals: MealSlot[]): number {
+  return meals.reduce((sum, m) => sum + slotBoxCount(m), 0);
+}
+
+export function isBoxTypeSubscription(sub: {
+  meals: MealSlot[];
+  target_macros?: Record<string, any> | null;
+}): boolean {
+  return (
+    sub.target_macros?.customerType === "box" ||
+    sub.meals.some((m) => slotBoxCount(m) > 1)
+  );
+}
+
+export function getDeliveredBoxCount(
+  sub: { meals: MealSlot[]; target_macros?: Record<string, any> | null },
+  date: string,
+  mealType: MealType,
+  status: DayMealStatus,
+  plannedBoxesOverride?: number
+): number {
+  if (status !== "delivered") return 0;
+  const planned =
+    typeof plannedBoxesOverride === "number" && Number.isFinite(plannedBoxesOverride)
+      ? Math.max(0, Math.round(plannedBoxesOverride))
+      : slotBoxCount(sub.meals.find((m) => m.meal.toLowerCase() === mealType));
+  const counts = sub.target_macros?.deliveredCounts as
+    | Record<string, number>
+    | undefined;
+  const override = counts?.[`${date}|${mealType}`];
+  if (typeof override === "number" && Number.isFinite(override)) {
+    return Math.max(0, Math.min(planned, Math.round(override)));
+  }
+  return planned;
 }
 
 export interface MealLogRecord {
@@ -20,13 +62,23 @@ export interface MealLogRecord {
   is_carry_forward: boolean;
 }
 
-export interface PlanDay {
+export interface PlanDayMeal {
+  meal: MealName;
+  mealType: MealType;
+  status: DayMealStatus;
+  plannedBoxes?: number;
+  deliveredBoxes?: number;
+}
+
+export interface PlanDay<TMeal extends PlanDayMeal = PlanDayMeal> {
   n: number;
   date: string;
   carry: boolean;
   dayOfWeek: DayOfWeek;
-  meals: { meal: MealName; mealType: MealType; status: DayMealStatus }[];
+  meals: TMeal[];
 }
+
+export type SubscriptionPlanDay = PlanDay<Required<PlanDayMeal>>;
 
 export const DEFAULT_MEAL_SLOTS: Record<MealName, string> = {
   Breakfast: "07:30 AM",
@@ -268,6 +320,293 @@ export function kitchenMealsForDay(day: PlanDay): MealName[] {
   return day.meals
     .filter((m) => m.status !== "skipped")
     .map((m) => m.meal);
+}
+
+export interface BoxMealBreakdown {
+  meal: MealName;
+  boxesPerDay: number;
+  totalBoxes: number;
+  deliveredBoxes: number;
+  remainingBoxes: number;
+  skippedBoxes: number;
+  rejectedBoxes: number;
+}
+
+export interface BoxSubscriptionStats {
+  totalBoxes: number;
+  boxesPerDay: number;
+  deliveredBoxes: number;
+  remainingBoxes: number;
+  skippedBoxes: number;
+  rejectedBoxes: number;
+  byMeal: Record<MealName, BoxMealBreakdown>;
+}
+
+export function allocateTotalBoxesBySlot(
+  meals: MealSlot[],
+  totalBoxes: number,
+  durationDays: number
+): Record<MealName, number> {
+  const allocated: Record<MealName, number> = {
+    Breakfast: 0,
+    Lunch: 0,
+    Dinner: 0,
+  };
+  const active = MEAL_ORDER.map((mn) =>
+    meals.find((sl) => sl.meal === mn)
+  ).filter((sl): sl is MealSlot => Boolean(sl));
+
+  let remainingCap = Math.max(0, Math.round(totalBoxes));
+  const safeDays = Math.max(1, Math.round(durationDays));
+
+  for (let d = 0; d < safeDays && remainingCap > 0; d++) {
+    for (const slot of active) {
+      if (remainingCap <= 0) break;
+      const take = Math.min(remainingCap, slotBoxCount(slot));
+      allocated[slot.meal] += take;
+      remainingCap -= take;
+    }
+  }
+  return allocated;
+}
+
+export function buildSubscriptionPlanDays(
+  sub: {
+    start_date: string;
+    duration_days: number;
+    schedule: Schedule;
+    meals: MealSlot[];
+    target_macros?: Record<string, any> | null;
+  },
+  logs: MealLogRecord[],
+  legacySkips: string[] = []
+): SubscriptionPlanDay[] {
+  const marks = new Map<string, MealLogRecord>();
+  for (const l of logs) {
+    if (!l.is_carry_forward) {
+      marks.set(`${l.log_date}|${l.meal_type}`, l);
+    }
+  }
+  for (const l of logs) {
+    if (l.is_carry_forward && l.status !== "scheduled") {
+      marks.set(`${l.log_date}|${l.meal_type}`, l);
+    }
+  }
+
+  const baseDates = deliveryDates(
+    sub.start_date,
+    sub.duration_days,
+    sub.schedule,
+    legacySkips
+  );
+  const boxesPerDay = dailyPlannedBoxes(sub.meals);
+  const storedTotal = Number(sub.target_macros?.totalBoxes);
+  const isBoxSub = isBoxTypeSubscription(sub);
+  const hasTotalCap =
+    isBoxSub && Number.isFinite(storedTotal) && storedTotal > 0;
+  let remainingCap = hasTotalCap
+    ? Math.round(storedTotal)
+    : Math.max(1, sub.duration_days) * boxesPerDay;
+
+  const activeSlotsOrdered = MEAL_ORDER.map((mn) =>
+    sub.meals.find((m) => m.meal === mn)
+  ).filter((s): s is MealSlot => Boolean(s));
+
+  const dayMap = new Map<
+    string,
+    { carry: boolean; mealBoxes: Partial<Record<MealName, number>> }
+  >();
+
+  for (const date of baseDates) {
+    const mealBoxes: Partial<Record<MealName, number>> = {};
+    for (const slot of activeSlotsOrdered) {
+      const slotQty = slotBoxCount(slot);
+      const take = hasTotalCap ? Math.min(remainingCap, slotQty) : slotQty;
+      remainingCap = Math.max(0, remainingCap - take);
+      if (take > 0) {
+        mealBoxes[slot.meal] = take;
+      }
+    }
+    if (Object.keys(mealBoxes).length > 0) {
+      dayMap.set(date, { carry: false, mealBoxes });
+    }
+  }
+
+  const cfBoxesMap =
+    (sub.target_macros?.carryForwardBoxes as Record<string, number> | undefined) ||
+    {};
+
+  for (const l of logs) {
+    if (!l.is_carry_forward) continue;
+    const mName = mealTypeToName(l.meal_type);
+    const cfOverride = cfBoxesMap[`${l.log_date}|${l.meal_type}`];
+    const defaultBoxes = slotBoxCount(
+      sub.meals.find((s) => s.meal === mName)
+    );
+    const boxes =
+      typeof cfOverride === "number" && Number.isFinite(cfOverride)
+        ? Math.max(0, Math.round(cfOverride))
+        : defaultBoxes;
+    if (boxes <= 0) continue;
+
+    const existing = dayMap.get(l.log_date);
+    if (existing) {
+      existing.mealBoxes[mName] = boxes;
+    } else {
+      dayMap.set(l.log_date, {
+        carry: true,
+        mealBoxes: { [mName]: boxes },
+      });
+    }
+  }
+
+  const sortedDates = Array.from(dayMap.keys()).sort();
+
+  return sortedDates.map((date, idx) => {
+    const entry = dayMap.get(date)!;
+    const orderedMeals = MEAL_ORDER.filter(
+      (mn) => (entry.mealBoxes[mn] ?? 0) > 0
+    ).map((meal) => {
+      const mealType = mealNameToType(meal);
+      const mark = marks.get(`${date}|${mealType}`);
+      let status: DayMealStatus = "upcoming";
+      if (mark) {
+        if (mark.status === "delivered") status = "delivered";
+        else if (mark.status === "skipped") status = "skipped";
+        else if (mark.status === "rejected") status = "rejected";
+      }
+      const plannedBoxes = entry.mealBoxes[meal] ?? 1;
+      const deliveredBoxes = getDeliveredBoxCount(
+        sub,
+        date,
+        mealType,
+        status,
+        plannedBoxes
+      );
+      return { meal, mealType, status, plannedBoxes, deliveredBoxes };
+    });
+
+    return {
+      n: idx + 1,
+      date,
+      carry: entry.carry,
+      dayOfWeek: dayOfWeekForDate(date),
+      meals: orderedMeals,
+    };
+  });
+}
+
+export function computeBoxTypeSubscriptionStats(
+  sub: {
+    meals: MealSlot[];
+    schedule: Schedule;
+    duration_days: number;
+    start_date: string;
+    target_macros?: Record<string, any> | null;
+  },
+  logs: MealLogRecord[]
+): BoxSubscriptionStats {
+  const boxesPerDay = dailyPlannedBoxes(sub.meals);
+  const storedTotal = Number(sub.target_macros?.totalBoxes);
+  const totalBoxes =
+    Number.isFinite(storedTotal) && storedTotal > 0
+      ? Math.round(storedTotal)
+      : Math.max(1, sub.duration_days) * boxesPerDay;
+
+  const perMealTotal = allocateTotalBoxesBySlot(
+    sub.meals,
+    totalBoxes,
+    sub.duration_days
+  );
+
+  const days = buildSubscriptionPlanDays(sub, logs);
+
+  const byMeal: Record<MealName, BoxMealBreakdown> = {
+    Breakfast: {
+      meal: "Breakfast",
+      boxesPerDay: slotBoxCount(sub.meals.find((m) => m.meal === "Breakfast")),
+      totalBoxes: perMealTotal.Breakfast,
+      deliveredBoxes: 0,
+      remainingBoxes: perMealTotal.Breakfast,
+      skippedBoxes: 0,
+      rejectedBoxes: 0,
+    },
+    Lunch: {
+      meal: "Lunch",
+      boxesPerDay: slotBoxCount(sub.meals.find((m) => m.meal === "Lunch")),
+      totalBoxes: perMealTotal.Lunch,
+      deliveredBoxes: 0,
+      remainingBoxes: perMealTotal.Lunch,
+      skippedBoxes: 0,
+      rejectedBoxes: 0,
+    },
+    Dinner: {
+      meal: "Dinner",
+      boxesPerDay: slotBoxCount(sub.meals.find((m) => m.meal === "Dinner")),
+      totalBoxes: perMealTotal.Dinner,
+      deliveredBoxes: 0,
+      remainingBoxes: perMealTotal.Dinner,
+      skippedBoxes: 0,
+      rejectedBoxes: 0,
+    },
+  };
+
+  for (const mn of MEAL_ORDER) {
+    if (!sub.meals.some((m) => m.meal === mn)) {
+      byMeal[mn].boxesPerDay = 0;
+    }
+  }
+
+  for (const d of days) {
+    for (const m of d.meals) {
+      if (m.status === "delivered") {
+        byMeal[m.meal].deliveredBoxes += m.deliveredBoxes;
+      } else if (m.status === "skipped") {
+        byMeal[m.meal].skippedBoxes += m.plannedBoxes;
+      } else if (m.status === "rejected") {
+        byMeal[m.meal].rejectedBoxes += m.plannedBoxes;
+      }
+    }
+  }
+
+  for (const mn of MEAL_ORDER) {
+    // Clamp deliveredBoxes to never exceed allocated totalBoxes for this slot
+    byMeal[mn].deliveredBoxes = Math.min(
+      byMeal[mn].totalBoxes,
+      byMeal[mn].deliveredBoxes
+    );
+    byMeal[mn].remainingBoxes = Math.max(
+      0,
+      byMeal[mn].totalBoxes - byMeal[mn].deliveredBoxes - byMeal[mn].rejectedBoxes
+    );
+  }
+
+  const deliveredBoxes = MEAL_ORDER.reduce(
+    (s, mn) => s + byMeal[mn].deliveredBoxes,
+    0
+  );
+  const skippedBoxes = MEAL_ORDER.reduce(
+    (s, mn) => s + byMeal[mn].skippedBoxes,
+    0
+  );
+  const rejectedBoxes = MEAL_ORDER.reduce(
+    (s, mn) => s + byMeal[mn].rejectedBoxes,
+    0
+  );
+  const remainingBoxes = MEAL_ORDER.reduce(
+    (s, mn) => s + byMeal[mn].remainingBoxes,
+    0
+  );
+
+  return {
+    totalBoxes,
+    boxesPerDay,
+    deliveredBoxes,
+    remainingBoxes,
+    skippedBoxes,
+    rejectedBoxes,
+    byMeal,
+  };
 }
 
 export function ddmmyyyy(iso: string): string {

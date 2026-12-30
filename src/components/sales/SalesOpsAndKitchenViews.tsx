@@ -20,7 +20,7 @@ import {
 } from "@/lib/scaling";
 import {
   addDays,
-  buildPlanDays,
+  buildSubscriptionPlanDays,
   dayOfWeekForDate,
   ddmmyyyy,
   kitchenMealsForDay,
@@ -97,56 +97,58 @@ export function SalesBoxesView({
     };
     const rows: {
       client: ClientRecord;
-      meals: MealName[];
+      meals: { meal: MealName; boxes: number }[];
+      totalBoxes: number;
       dietGroup: "veg" | "nonVeg";
     }[] = [];
 
     for (const client of data.clients) {
       if (client.status !== "active") continue;
-      const clientMeals = new Set<MealName>();
+      const clientMealBoxes = new Map<MealName, number>();
       let veg = true;
 
       for (const sub of data.subscriptions.filter(
         (s) => s.client_id === client.id && s.status === "active"
       )) {
         const logs = data.mealLogs.filter((l) => l.subscription_id === sub.id);
-        const days = buildPlanDays(
-          sub.start_date,
-          sub.duration_days,
-          sub.schedule,
-          sub.meals.map((m) => m.meal),
-          logs
-        );
+        const days = buildSubscriptionPlanDays(sub, logs);
         const day = days.find((d) => d.date === date);
         if (!day) continue;
 
-        const cookMeals = kitchenMealsForDay(day);
-        if (cookMeals.length === 0) continue;
+        const cookMeals = new Set(kitchenMealsForDay(day));
+        const activeMealsForDay = day.meals.filter(
+          (dm) => cookMeals.has(dm.meal) && dm.plannedBoxes > 0
+        );
+        if (activeMealsForDay.length === 0) continue;
 
         if (!isSubscriptionVegForDate(sub, data, dayName)) veg = false;
 
-        for (const m of cookMeals) {
-          allCounts.total += 1;
-          byMeal[m].total += 1;
+        for (const dm of activeMealsForDay) {
+          const m = dm.meal;
+          const boxCount = dm.plannedBoxes;
+          allCounts.total += boxCount;
+          byMeal[m].total += boxCount;
           if (veg) {
-            allCounts.veg += 1;
-            byMeal[m].veg += 1;
+            allCounts.veg += boxCount;
+            byMeal[m].veg += boxCount;
           } else {
-            allCounts.nonVeg += 1;
-            byMeal[m].nonVeg += 1;
+            allCounts.nonVeg += boxCount;
+            byMeal[m].nonVeg += boxCount;
           }
           if (filter === "all" || filter === m) {
-            clientMeals.add(m);
+            clientMealBoxes.set(m, (clientMealBoxes.get(m) ?? 0) + boxCount);
           }
         }
       }
 
-      if (clientMeals.size > 0) {
+      if (clientMealBoxes.size > 0) {
+        const rowMeals = (["Breakfast", "Lunch", "Dinner"] as MealName[])
+          .filter((m) => clientMealBoxes.has(m))
+          .map((m) => ({ meal: m, boxes: clientMealBoxes.get(m) ?? 1 }));
         rows.push({
           client,
-          meals: (["Breakfast", "Lunch", "Dinner"] as MealName[]).filter((m) =>
-            clientMeals.has(m)
-          ),
+          meals: rowMeals,
+          totalBoxes: rowMeals.reduce((s, r) => s + r.boxes, 0),
           dietGroup: veg ? "veg" : "nonVeg",
         });
       }
@@ -292,14 +294,18 @@ export function SalesBoxesView({
                   className="block cursor-pointer truncate text-left font-serif text-base font-semibold hover:underline"
                 >
                   {row.client.name}
+                  {row.totalBoxes > row.meals.length
+                    ? ` — ${row.totalBoxes} boxes`
+                    : ""}
                 </button>
                 <div className="mt-1 flex flex-wrap gap-1.5">
-                  {row.meals.map((meal) => (
+                  {row.meals.map((item) => (
                     <span
-                      key={meal}
+                      key={item.meal}
                       className="rounded-full bg-secondary px-2.5 py-0.5 text-xs font-medium text-secondary-foreground"
                     >
-                      {meal}
+                      {item.meal}
+                      {item.boxes > 1 ? ` x${item.boxes}` : ""}
                     </span>
                   ))}
                 </div>
@@ -345,6 +351,7 @@ export function SalesKitchenView({ data }: { data: TfbData }) {
       dayNumber: number;
       menuDay: string;
       skipped: boolean;
+      boxCount: number;
       title: string;
       dishes: { name: string; qty: number; unit: "g" | "pcs" | "included" }[];
     }[] = [];
@@ -355,13 +362,7 @@ export function SalesKitchenView({ data }: { data: TfbData }) {
         (s) => s.client_id === client.id && s.status === "active"
       )) {
         const logs = data.mealLogs.filter((l) => l.subscription_id === sub.id);
-        const days = buildPlanDays(
-          sub.start_date,
-          sub.duration_days,
-          sub.schedule,
-          sub.meals.map((m) => m.meal),
-          logs
-        );
+        const days = buildSubscriptionPlanDays(sub, logs);
         const day = days.find((d) => d.date === date);
         if (!day) continue;
 
@@ -369,7 +370,9 @@ export function SalesKitchenView({ data }: { data: TfbData }) {
 
         for (const m of day.meals) {
           if (!meals.includes(m.mealType)) continue;
+          if (m.plannedBoxes <= 0) continue;
           const skipped = !cookMeals.has(m.meal);
+          const boxCount = m.plannedBoxes;
           const scaled = sub.scaled_menu.find(
             (sm) => sm.day === dayName && sm.meal === m.mealType
           );
@@ -381,12 +384,12 @@ export function SalesKitchenView({ data }: { data: TfbData }) {
           const dishes = scaled
             ? scaled.ingredients.map((i: ScaledIngredient) => ({
                 name: i.name,
-                qty: i.scaledQty,
+                qty: i.scaledQty * boxCount,
                 unit: i.unit,
               }))
             : fallback.ingredients.map((i) => ({
                 name: i.name,
-                qty: i.qty,
+                qty: i.qty * boxCount,
                 unit: i.unit,
               }));
 
@@ -397,6 +400,7 @@ export function SalesKitchenView({ data }: { data: TfbData }) {
             dayNumber: day.n,
             menuDay: dayName,
             skipped,
+            boxCount,
             title: scaled?.title ?? fallback.title,
             dishes,
           });
@@ -584,7 +588,7 @@ export function SalesKitchenView({ data }: { data: TfbData }) {
               Cooking &amp; prep · {fmtDay(date)}
             </p>
             <h2 className="mt-0.5 font-serif text-2xl font-bold">
-              {active.length} boxes to pack
+              {active.reduce((s, e) => s + e.boxCount, 0)} boxes to pack
             </h2>
           </div>
           <Package className="h-8 w-8 opacity-70" />
@@ -595,7 +599,10 @@ export function SalesKitchenView({ data }: { data: TfbData }) {
               key={m}
               className="rounded-full bg-primary-foreground/15 px-3 py-1 text-xs font-semibold"
             >
-              {MEAL_LABEL_MAP[m]}: {active.filter((e) => e.meal === m).length}
+              {MEAL_LABEL_MAP[m]}:{" "}
+              {active
+                .filter((e) => e.meal === m)
+                .reduce((s, e) => s + e.boxCount, 0)}
             </span>
           ))}
         </div>
@@ -639,6 +646,7 @@ export function SalesKitchenView({ data }: { data: TfbData }) {
               <div className="min-w-0">
                 <p className="truncate font-serif text-lg font-semibold">
                   {e.client.name}
+                  {e.boxCount > 1 ? ` — ${e.boxCount} boxes` : ""}
                 </p>
                 <p className="mt-0.5 text-xs text-muted-foreground">
                   {MEAL_LABEL_MAP[e.meal]} · Day {e.dayNumber} · {e.menuDay} ({e.title})

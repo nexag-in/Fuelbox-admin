@@ -2,7 +2,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { PDFDocument } from "pdf-lib";
 import { describe, expect, it } from "vitest";
-import { formatStickerIngredientsLine } from "../components/shared/StickerCard";
+import {
+  expandMenuForPerBoxStickers,
+  formatStickerIngredientsLine,
+} from "../components/shared/StickerCard";
 import { generateClientQuotationPdfBytes } from "../lib/pdf-export";
 import {
   DAY_DAILY_TOTALS,
@@ -14,6 +17,7 @@ import {
   sumIngredientsMacros,
 } from "../lib/master-menu";
 import {
+  buildManualFixedSixDayMenu,
   buildScaledSixDayMenu,
   calculateBmi,
   calculateOneMonthWeightProjection,
@@ -835,5 +839,47 @@ describe("Scientific BMI, BMR/TDEE, Strict 33.33% Split & Dual-Constraint Scalin
     const tueBfDisplay = getDisplayIngredients(getMasterMeal("Tuesday", "breakfast").ingredients);
     expect(tueBfDisplay.some((i) => i.name === "Nuts" && i.qty === 20 && i.unit === "g")).toBe(true);
     expect(tueBfDisplay.some((i) => i.name === "Honey" && i.qty === 21 && i.unit === "g")).toBe(true);
+  });
+
+  it("builds manual fixed 6-day menu, prices box counts with totalBoxesOverride, and expands per-box stickers", () => {
+    const manualMenu = buildManualFixedSixDayMenu(MASTER_MENU);
+    expect(manualMenu).toHaveLength(18);
+    expect(manualMenu[0].scaledCost).toBe(manualMenu[0].baseCost);
+
+    const boxPricing = calculateScaledPricing({
+      scaledMenu: manualMenu.filter((m) => m.meal === "lunch"),
+      selectedMeals: ["lunch"],
+      durationDays: 10,
+      schedule: "mon_to_sat",
+      productPerBox: 15,
+      profitPerBox: 100,
+      deliveryPerBox: 25,
+      discountType: "none",
+      discountValue: 0,
+      mealBoxCounts: { lunch: 3 },
+      totalBoxesOverride: 30,
+    });
+    expect(boxPricing.totalBoxes).toBe(30);
+    expect(boxPricing.totalProductCost).toBe(450);
+    expect(boxPricing.totalProfit).toBe(3000);
+    expect(boxPricing.totalDeliveryCost).toBe(750);
+
+    const mondayOnly = manualMenu.filter(
+      (m) => m.day === "Monday" && (m.meal === "breakfast" || m.meal === "lunch")
+    );
+    const expanded = expandMenuForPerBoxStickers(
+      mondayOnly,
+      [
+        { meal: "Breakfast", time: "07:30 AM", boxes: 1 },
+        { meal: "Lunch", time: "12:30 PM", boxes: 3 },
+      ],
+      { breakfast: 1, lunch: 3 }
+    );
+    expect(expanded).toHaveLength(4);
+    expect(expanded.filter((s) => s.meal.meal === "lunch").map((s) => `${s.boxNumber}/${s.boxTotal}`)).toEqual([
+      "1/3",
+      "2/3",
+      "3/3",
+    ]);
   });
 });

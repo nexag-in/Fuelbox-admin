@@ -23,7 +23,7 @@ import { exportClientsWorkbook } from "@/lib/excel-export";
 import { rupee } from "@/lib/finance";
 import {
   addDays,
-  buildPlanDays,
+  buildSubscriptionPlanDays,
   daySummary,
   ddmmyyyy,
   kitchenMealsForDay,
@@ -79,24 +79,23 @@ function computeSalesOverview(data: TfbData, from: string, to: string) {
   for (const s of data.subscriptions) {
     if (inactiveIds.has(s.client_id)) continue;
     const logs = data.mealLogs.filter((l) => l.subscription_id === s.id);
-    const allSubDays = buildPlanDays(
-      s.start_date,
-      s.duration_days,
-      s.schedule,
-      s.meals.map((m) => m.meal),
-      logs
-    );
+    const allSubDays = buildSubscriptionPlanDays(s, logs);
     const days = allSubDays.filter((d) => inRange(d.date, from, to));
     periodDays.push(...days);
 
     for (const d of days) {
-      for (const m of kitchenMealsForDay(d)) meal[m] += 1;
+      const cookSet = new Set(kitchenMealsForDay(d));
       for (const m of d.meals) {
-        scheduledBoxes += 1;
-        if (m.status === "delivered") deliveredBoxes += 1;
-        else if (m.status === "skipped") skippedBoxes += 1;
-        else if (m.status === "rejected") rejectedBoxes += 1;
-        else pendingBoxes += 1;
+        if (m.plannedBoxes <= 0) continue;
+        if (cookSet.has(m.meal)) meal[m.meal] += m.plannedBoxes;
+        scheduledBoxes += m.plannedBoxes;
+        if (m.status === "delivered") {
+          deliveredBoxes += m.deliveredBoxes;
+          const rem = m.plannedBoxes - m.deliveredBoxes;
+          if (rem > 0) skippedBoxes += rem;
+        } else if (m.status === "skipped") skippedBoxes += m.plannedBoxes;
+        else if (m.status === "rejected") rejectedBoxes += m.plannedBoxes;
+        else pendingBoxes += m.plannedBoxes;
       }
     }
 
