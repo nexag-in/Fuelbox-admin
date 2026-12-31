@@ -2,6 +2,7 @@ import {
   DAY_DAILY_TOTALS,
   DAYS_OF_WEEK,
   MASTER_MENU,
+  computeIngredientCost,
   getStandardIngredientPerUnit,
   sumIngredientsMacros,
   type DayOfWeek,
@@ -48,24 +49,43 @@ export const INGREDIENT_PORTION_CAPS: Record<
 > = {
   Chicken: { min: 100, max: 250 },
   Paneer: { min: 100, max: 250 },
-  Soya: { min: 20, max: 50 },
-  "Dry Channa": { min: 30, max: 50 },
-  "Green Gram": { min: 20, max: 50 },
+  "Low Fat Paneer": { min: 100, max: 250 },
+  Soya: { min: 50, max: 60 },
+  "Dry Channa": { min: 30, max: 60 },
+  Channa: { min: 40, max: 50 },
+  "Black Channa (Dry)": { min: 30, max: 60 },
+  "White Channa (Dry)": { min: 40, max: 60 },
+  "Channa Salad": { min: 50, max: 50 },
+  "Green Gram": { min: 40, max: 60 },
+  "Green Grams (Dry)": { min: 40, max: 60 },
   "Kidney Beans/Rajma": { min: 30, max: 50 },
-  "Fresh Fruits": { min: 70, max: 100 },
+  Fruits: { min: 100, max: 100 },
+  "Fresh Fruits": { min: 100, max: 100 },
+  Vegetables: { min: 100, max: 100 },
+  Cucumber: { min: 100, max: 100 },
   "Sweet Potato": { min: 100, max: 250 },
-  Rice: { min: 75, max: 200 },
+  Rice: { min: 75, max: 350 },
   Oats: { min: 30, max: 60 },
-  Aval: { min: 30, max: 50 },
+  "Oats (Dry)": { min: 30, max: 60 },
+  Aval: { min: 40, max: 60 },
+  "Millet Noodles": { min: 75, max: 200 },
   Egg: { min: 1, max: 2 },
+  "Whole Egg": { min: 1, max: 2 },
+  "Soya Omelette": { min: 3, max: 3 },
+  "Bread Omelette": { min: 2, max: 3 },
+  "Egg Chapathi": { min: 2, max: 3 },
+  "Plain Chapathi": { min: 2, max: 3 },
+  Chapati: { min: 2, max: 3 },
+  "Millet Dosa": { min: 3, max: 3 },
   "Kambu Dosa": { min: 2, max: 4 },
   "Ragi Dosa": { min: 2, max: 4 },
   "Green Gram Dosa": { min: 2, max: 4 },
-  Chapati: { min: 2, max: 3 },
+  "French Toast": { min: 2, max: 2 },
+  Pancake: { min: 3, max: 3 },
+  "Bread (Milk)": { min: 3, max: 3 },
   Bread: { min: 1, max: 3 },
-  Banana: { min: 1, max: 2 },
-  Dates: { min: 2, max: 6 },
-  Pancake: { min: 2, max: 4 },
+  Banana: { min: 1, max: 1 },
+  Dates: { min: 4, max: 4 },
 };
 
 export type BmiCategory = "Underweight" | "Normal" | "Overweight" | "Obese";
@@ -356,10 +376,26 @@ export function adaptMenuForDiet(
     let newIngredients: MenuIngredient[] = meal.ingredients
       .filter((ing) => {
         if (ing.rawMaterialKey === "Chicken") return false;
-        if (diet === "Pure Veg" && ing.rawMaterialKey === "Egg") return false;
+        if (diet === "Pure Veg" && ing.rawMaterialKey === "Egg") {
+          return ing.name === "Egg Chapathi";
+        }
         return true;
       })
       .map((ing) => {
+        if (diet === "Pure Veg" && ing.name === "Egg Chapathi") {
+          return {
+            ...ing,
+            name: "Plain Chapathi",
+            unitCost: 10,
+            pricingMode: "per_unit",
+            baseCost: ing.qty * 10,
+            costLabel: "₹10/pc",
+            macroRole: "carb",
+            rawMaterialKey: undefined,
+            note: undefined,
+            ...getStandardIngredientPerUnit("Plain Chapathi", "pcs"),
+          };
+        }
         if (ing.name === "Chicken Masala") {
           return { ...ing, name: "Veg Masala" };
         }
@@ -369,30 +405,36 @@ export function adaptMenuForDiet(
         return ing;
       });
 
-    // Helper to create replacement Soya or Paneer ingredient
+    // Helper to create replacement Soya or Low Fat Paneer ingredient
     const makeSoya = (qty: number): MenuIngredient => ({
       id: `${meal.day.toLowerCase().slice(0, 3)}-${meal.meal[0]}-soya-sub`,
       name: "Soya",
-      qty,
+      qty: Math.max(50, Math.min(60, qty)),
       unit: "g",
       unitCost: 0.4,
-      costLabel: "₹40/100g",
-      baseCost: roundMoney(qty * 0.4),
+      pricingMode: "flat",
+      costLabel: "₹20 flat",
+      baseCost: 20,
       macroRole: "protein",
+      minQty: 50,
+      maxQty: 60,
       ...getStandardIngredientPerUnit("Soya", "g"),
       rawMaterialKey: "Soya",
     });
 
     const makePaneer = (qty: number): MenuIngredient => ({
       id: `${meal.day.toLowerCase().slice(0, 3)}-${meal.meal[0]}-paneer-sub`,
-      name: "Paneer",
+      name: "Low Fat Paneer",
       qty,
       unit: "g",
-      unitCost: 0.6,
-      costLabel: "₹60/100g",
-      baseCost: roundMoney(qty * 0.6),
+      unitCost: 0.65,
+      pricingMode: "per_unit",
+      costLabel: "₹65/100g",
+      baseCost: roundMoney(qty * 0.65),
       macroRole: "protein",
-      ...getStandardIngredientPerUnit("Paneer", "g"),
+      minQty: 100,
+      maxQty: 250,
+      ...getStandardIngredientPerUnit("Low Fat Paneer", "g"),
       rawMaterialKey: "Paneer",
     });
 
@@ -406,20 +448,19 @@ export function adaptMenuForDiet(
 
     // Choose replacement protein preserving alternating Soya/Paneer without duplicates
     if (preferSoya && !alreadyHasSoya) {
-      const soyaQty = Math.max(25, Math.min(50, Math.round((removedProtein / 0.52) / 5) * 5));
+      const soyaQty = Math.max(50, Math.min(60, Math.round((removedProtein / 0.52) / 5) * 5));
       newIngredients.push(makeSoya(soyaQty));
     } else if (!alreadyHasPaneer) {
-      const paneerQty = Math.max(100, Math.min(180, Math.round((removedProtein / 0.183) / 5) * 5));
+      const paneerQty = Math.max(100, Math.min(250, Math.round((removedProtein / 0.21) / 5) * 5));
       newIngredients.push(makePaneer(paneerQty));
     } else {
-      // Meal already has Paneer (e.g., Tuesday Lunch French Toast & Paneer): boost Paneer cleanly within 100..250g
       newIngredients = newIngredients.map((ing) => {
         if (ing.rawMaterialKey !== "Paneer") return ing;
         const nextQty = Math.min(250, ing.qty + 60);
         return {
           ...ing,
           qty: nextQty,
-          baseCost: roundMoney(nextQty * ing.unitCost),
+          baseCost: computeIngredientCost(ing, nextQty),
         };
       });
     }
@@ -466,12 +507,6 @@ function clampAndRoundIngredient(
 ): { qty: number; wasCapped: boolean } {
   if (ing.unit === "included") return { qty: ing.qty, wasCapped: false };
 
-  // Oats must strictly snap to 30g or 60g only (never 45g, 50g, 95g, etc.)
-  if (ing.name === "Oats") {
-    const snapped = rawQty >= 45 ? 60 : 30;
-    return { qty: snapped, wasCapped: rawQty > 60 };
-  }
-
   let rounded: number;
   if (ing.unit === "pcs") {
     rounded = Math.max(1, Math.round(rawQty));
@@ -479,7 +514,10 @@ function clampAndRoundIngredient(
     rounded = Math.max(5, Math.round(rawQty / 5) * 5);
   }
 
-  const cap = INGREDIENT_PORTION_CAPS[ing.name];
+  const cap =
+    ing.minQty != null && ing.maxQty != null
+      ? { min: ing.minQty, max: ing.maxQty }
+      : INGREDIENT_PORTION_CAPS[ing.name];
   if (!cap) return { qty: rounded, wasCapped: false };
 
   const clamped = Math.max(cap.min, Math.min(cap.max, rounded));
@@ -518,7 +556,7 @@ function rebalanceGroupBForCalories(
     return {
       ...ing,
       scaledQty: qty,
-      scaledCost: roundMoney(qty * ing.unitCost),
+      scaledCost: computeIngredientCost(ing, qty),
       isScaled: qty !== ing.qty,
       wasCapped,
     };
@@ -530,16 +568,51 @@ type BoostProteinSource = "Chicken" | "Egg" | "Paneer" | "Soya";
 const BOOST_PROTEIN_META: Record<
   BoostProteinSource,
   {
+    name: string;
     unit: MenuIngredient["unit"];
     unitCost: number;
+    pricingMode: MenuIngredient["pricingMode"];
+    baseCost: number;
     costLabel: string;
     step: number;
   }
 > = {
-  Chicken: { unit: "g", unitCost: 0.6, costLabel: "₹60/100g", step: 5 },
-  Paneer: { unit: "g", unitCost: 0.6, costLabel: "₹60/100g", step: 5 },
-  Soya: { unit: "g", unitCost: 0.4, costLabel: "₹40/100g", step: 5 },
-  Egg: { unit: "pcs", unitCost: 9, costLabel: "₹9/pc", step: 1 },
+  Chicken: {
+    name: "Chicken",
+    unit: "g",
+    unitCost: 0.7,
+    pricingMode: "per_unit",
+    baseCost: 70,
+    costLabel: "₹70/100g",
+    step: 5,
+  },
+  Paneer: {
+    name: "Low Fat Paneer",
+    unit: "g",
+    unitCost: 0.65,
+    pricingMode: "per_unit",
+    baseCost: 65,
+    costLabel: "₹65/100g",
+    step: 5,
+  },
+  Soya: {
+    name: "Soya",
+    unit: "g",
+    unitCost: 0.4,
+    pricingMode: "flat",
+    baseCost: 20,
+    costLabel: "₹20 flat",
+    step: 5,
+  },
+  Egg: {
+    name: "Whole Egg",
+    unit: "pcs",
+    unitCost: 8,
+    pricingMode: "per_unit",
+    baseCost: 8,
+    costLabel: "₹8/pc",
+    step: 1,
+  },
 };
 
 function getAllowedBoostSources(diet: DietPreference): BoostProteinSource[] {
@@ -571,23 +644,35 @@ function createBoostProteinIngredient(
   passIndex: number
 ): ScaledIngredient {
   const meta = BOOST_PROTEIN_META[source];
-  const perUnit = getStandardIngredientPerUnit(source, meta.unit);
-  const cap = INGREDIENT_PORTION_CAPS[source] ?? { min: meta.step, max: meta.step * 10 };
+  const perUnit = getStandardIngredientPerUnit(meta.name, meta.unit);
+  const cap = INGREDIENT_PORTION_CAPS[meta.name] ?? INGREDIENT_PORTION_CAPS[source] ?? { min: meta.step, max: meta.step * 10 };
   const rawQty = deficitProtein / Math.max(0.01, perUnit.proteinPerUnit);
   const stepped = Math.ceil(rawQty / meta.step) * meta.step;
   const qty = Math.max(cap.min, Math.min(cap.max, stepped));
 
   return {
     id: `${meal.day.toLowerCase().slice(0, 3)}-${meal.meal[0]}-boost-${source.toLowerCase()}-${passIndex}`,
-    name: source,
+    name: meta.name,
     qty: 0, // Dynamically injected boost source
     scaledQty: qty,
     unit: meta.unit,
     unitCost: meta.unitCost,
+    pricingMode: meta.pricingMode,
     costLabel: meta.costLabel,
-    baseCost: 0,
-    scaledCost: roundMoney(qty * meta.unitCost),
+    baseCost: meta.baseCost,
+    scaledCost: computeIngredientCost(
+      {
+        name: meta.name,
+        unit: meta.unit,
+        unitCost: meta.unitCost,
+        baseCost: meta.baseCost,
+        pricingMode: meta.pricingMode,
+      },
+      qty
+    ),
     macroRole: "protein",
+    minQty: cap.min,
+    maxQty: cap.max,
     ...perUnit,
     rawMaterialKey: source,
     isScaled: true,
@@ -926,7 +1011,7 @@ export function scaleMealToTarget(
         return {
           ...ing,
           scaledQty: ing.qty,
-          scaledCost: roundMoney(ing.baseCost),
+          scaledCost: computeIngredientCost(ing, ing.qty),
           isScaled: false,
           wasCapped: false,
         };
@@ -936,7 +1021,7 @@ export function scaleMealToTarget(
         return {
           ...ing,
           scaledQty: qty,
-          scaledCost: roundMoney(qty * ing.unitCost),
+          scaledCost: computeIngredientCost(ing, qty),
           isScaled: qty !== ing.qty,
           wasCapped,
         };
@@ -946,7 +1031,7 @@ export function scaleMealToTarget(
       return {
         ...ing,
         scaledQty: qty,
-        scaledCost: roundMoney(qty * ing.unitCost),
+        scaledCost: computeIngredientCost(ing, qty),
         isScaled: qty !== ing.qty,
         wasCapped: false,
       };
@@ -977,7 +1062,10 @@ export function scaleMealToTarget(
       for (let idx = 0; idx < ingredients.length; idx++) {
         const ing = ingredients[idx];
         if (ing.macroRole !== "protein") continue;
-        const cap = INGREDIENT_PORTION_CAPS[ing.name];
+        const cap =
+          ing.minQty != null && ing.maxQty != null
+            ? { min: ing.minQty, max: ing.maxQty }
+            : INGREDIENT_PORTION_CAPS[ing.name];
         const maxQty = cap?.max ?? ing.qty * 3;
         if (ing.scaledQty >= maxQty) continue;
 
@@ -987,7 +1075,7 @@ export function scaleMealToTarget(
           ingredients[idx] = {
             ...ing,
             scaledQty: nextQty,
-            scaledCost: roundMoney(nextQty * ing.unitCost),
+            scaledCost: computeIngredientCost(ing, nextQty),
             isScaled: nextQty !== ing.qty,
             wasCapped: nextQty >= maxQty,
           };
@@ -1037,9 +1125,11 @@ export function recalculateEditedMeal(
     const effectiveQty =
       ing.unit === "included" ? ing.qty : Math.max(0, ing.scaledQty);
     const nextCost =
-      ing.unit === "included"
-        ? roundMoney(ing.scaledCost)
-        : roundMoney(effectiveQty * ing.unitCost);
+      ing.customPriceOverride != null && Number.isFinite(ing.customPriceOverride)
+        ? roundMoney(Math.max(0, ing.customPriceOverride))
+        : ing.unit === "included"
+          ? roundMoney(ing.scaledCost)
+          : computeIngredientCost(ing, effectiveQty);
     return {
       ...ing,
       scaledQty: effectiveQty,
@@ -1190,7 +1280,10 @@ export function buildScaledSixDayMenu(
         for (let iIdx = 0; iIdx < meal.ingredients.length; iIdx++) {
           const ing = meal.ingredients[iIdx];
           if (ing.macroRole !== "protein" || ing.proteinPerUnit <= 0) continue;
-          const cap = INGREDIENT_PORTION_CAPS[ing.name];
+          const cap =
+            ing.minQty != null && ing.maxQty != null
+              ? { min: ing.minQty, max: ing.maxQty }
+              : INGREDIENT_PORTION_CAPS[ing.name];
           const maxQty = cap?.max ?? ing.qty * 3;
           if (ing.scaledQty >= maxQty) continue;
 
@@ -1200,7 +1293,7 @@ export function buildScaledSixDayMenu(
             meal.ingredients[iIdx] = {
               ...ing,
               scaledQty: nextQty,
-              scaledCost: roundMoney(nextQty * ing.unitCost),
+              scaledCost: computeIngredientCost(ing, nextQty),
               isScaled: nextQty !== ing.qty,
               wasCapped: nextQty >= maxQty,
             };
@@ -1408,11 +1501,15 @@ export function buildScaledSixDayMenu(
               if (
                 ing.macroRole !== "carb" ||
                 ing.name === "Fresh Fruits" ||
+                ing.name === "Fruits" ||
                 ing.proteinPerUnit <= 0
               ) {
                 continue;
               }
-              const cap = INGREDIENT_PORTION_CAPS[ing.name];
+              const cap =
+                ing.minQty != null && ing.maxQty != null
+                  ? { min: ing.minQty, max: ing.maxQty }
+                  : INGREDIENT_PORTION_CAPS[ing.name];
               const maxQty = cap?.max ?? ing.qty * 2;
               if (ing.scaledQty >= maxQty) continue;
               const step = ing.unit === "pcs" ? 1 : 5;
@@ -1421,7 +1518,7 @@ export function buildScaledSixDayMenu(
                 meal.ingredients[iIdx] = {
                   ...ing,
                   scaledQty: nextQty,
-                  scaledCost: roundMoney(nextQty * ing.unitCost),
+                  scaledCost: computeIngredientCost(ing, nextQty),
                   isScaled: nextQty !== ing.qty,
                   wasCapped: nextQty >= maxQty,
                 };
@@ -1634,6 +1731,7 @@ export function calculateScaledPricing(params: {
   productPerBox: number;
   profitPerBox: number;
   deliveryPerBox: number;
+  kitchenPerBox?: number;
   discountType: "none" | "percent" | "flat";
   discountValue: number;
   mealBoxCounts?: Partial<Record<MealType, number>>;
@@ -1673,9 +1771,14 @@ export function calculateScaledPricing(params: {
   const totalProductCost = roundMoney(params.productPerBox * totalBoxes);
   const totalProfit = roundMoney(params.profitPerBox * totalBoxes);
   const totalDeliveryCost = roundMoney(params.deliveryPerBox * totalBoxes);
+  const totalKitchenCost = roundMoney((params.kitchenPerBox ?? 0) * totalBoxes);
 
   const subtotal = roundMoney(
-    totalFoodCost + totalProductCost + totalProfit + totalDeliveryCost
+    totalFoodCost +
+      totalProductCost +
+      totalProfit +
+      totalDeliveryCost +
+      totalKitchenCost
   );
 
   let discountAmount = 0;
@@ -1695,6 +1798,7 @@ export function calculateScaledPricing(params: {
     totalProductCost,
     totalProfit,
     totalDeliveryCost,
+    totalKitchenCost,
     subtotal,
     discountAmount,
     finalTotal,
@@ -1719,6 +1823,7 @@ export function calculateThreeTierPlanMatrix(params: {
   productPerBox: number;
   profitPerBox: number;
   deliveryPerBox: number;
+  kitchenPerBox?: number;
   discountType: "none" | "percent" | "flat";
   discountValue: number;
   mealBoxCounts?: Partial<Record<MealType, number>>;
@@ -1742,6 +1847,7 @@ export function calculateThreeTierPlanMatrix(params: {
         productPerBox: params.productPerBox,
         profitPerBox: params.profitPerBox,
         deliveryPerBox: params.deliveryPerBox,
+        kitchenPerBox: params.kitchenPerBox,
         discountType:
           params.discountType === "percent" ? "percent" : "none",
         discountValue: params.discountValue,

@@ -16,6 +16,7 @@ export function sumAllocation(split: PaymentSplitResult | CustomAllocationOverri
   return round2(
     split.productAmount +
       split.deliveryAmount +
+      (split.kitchenAmount ?? 0) +
       split.profitAmount +
       split.foodOpenAmount +
       split.foodReserveAmount
@@ -30,6 +31,7 @@ export function EditableAllocationPreview({
   foodReservePct,
   productRate,
   deliveryRate,
+  kitchenRate,
   profitRate,
   onRatesChange,
   value,
@@ -44,10 +46,12 @@ export function EditableAllocationPreview({
   foodReservePct: number;
   productRate?: number;
   deliveryRate?: number;
+  kitchenRate?: number;
   profitRate?: number;
   onRatesChange?: (next: {
     productRate: number;
     deliveryRate: number;
+    kitchenRate: number;
     profitRate: number;
   }) => void;
   value: CustomAllocationOverride | null;
@@ -64,11 +68,13 @@ export function EditableAllocationPreview({
     productRate ?? (boxes > 0 ? round2(effective.productAmount / boxes) : 0);
   const currentDelRate =
     deliveryRate ?? (boxes > 0 ? round2(effective.deliveryAmount / boxes) : 0);
+  const currentKitchenRate =
+    kitchenRate ?? (boxes > 0 ? round2(effective.kitchenAmount / boxes) : 0);
   const currentProfitRate =
     profitRate ?? (boxes > 0 ? round2(effective.profitAmount / boxes) : 0);
 
   function handleRateEdit(
-    rateKey: "productRate" | "deliveryRate" | "profitRate",
+    rateKey: "productRate" | "deliveryRate" | "kitchenRate" | "profitRate",
     rawVal: string
   ) {
     if (!onRatesChange) return;
@@ -76,6 +82,7 @@ export function EditableAllocationPreview({
     onRatesChange({
       productRate: rateKey === "productRate" ? nextRate : currentProdRate,
       deliveryRate: rateKey === "deliveryRate" ? nextRate : currentDelRate,
+      kitchenRate: rateKey === "kitchenRate" ? nextRate : currentKitchenRate,
       profitRate: rateKey === "profitRate" ? nextRate : currentProfitRate,
     });
     if (value !== null) {
@@ -88,6 +95,7 @@ export function EditableAllocationPreview({
     const base: CustomAllocationOverride = value ?? {
       productAmount: autoSplit.productAmount,
       deliveryAmount: autoSplit.deliveryAmount,
+      kitchenAmount: autoSplit.kitchenAmount,
       profitAmount: autoSplit.profitAmount,
       foodOpenAmount: autoSplit.foodOpenAmount,
       foodReserveAmount: autoSplit.foodReserveAmount,
@@ -99,6 +107,7 @@ export function EditableAllocationPreview({
     const base: CustomAllocationOverride = value ?? {
       productAmount: autoSplit.productAmount,
       deliveryAmount: autoSplit.deliveryAmount,
+      kitchenAmount: autoSplit.kitchenAmount,
       profitAmount: autoSplit.profitAmount,
       foodOpenAmount: autoSplit.foodOpenAmount,
       foodReserveAmount: autoSplit.foodReserveAmount,
@@ -109,6 +118,7 @@ export function EditableAllocationPreview({
         targetAmount -
           base.productAmount -
           base.deliveryAmount -
+          (base.kitchenAmount ?? autoSplit.kitchenAmount) -
           base.profitAmount
       )
     );
@@ -126,7 +136,7 @@ export function EditableAllocationPreview({
     key: keyof CustomAllocationOverride;
     label: string;
     valueCls?: string;
-    rateKey?: "productRate" | "deliveryRate" | "profitRate";
+    rateKey?: "productRate" | "deliveryRate" | "kitchenRate" | "profitRate";
     rateVal?: number;
   }[] = [
     {
@@ -140,6 +150,12 @@ export function EditableAllocationPreview({
       label: "Delivery",
       rateKey: "deliveryRate",
       rateVal: currentDelRate,
+    },
+    {
+      key: "kitchenAmount",
+      label: "Kitchen Cost",
+      rateKey: "kitchenRate",
+      rateVal: currentKitchenRate,
     },
     {
       key: "profitAmount",
@@ -199,7 +215,7 @@ export function EditableAllocationPreview({
 
       <div
         className={`grid gap-2 text-xs ${
-          compact ? "grid-cols-2 sm:grid-cols-3" : "grid-cols-2 sm:grid-cols-5"
+          compact ? "grid-cols-2 sm:grid-cols-3" : "grid-cols-2 sm:grid-cols-6"
         }`}
       >
         {fields.map((f) => (
@@ -211,7 +227,7 @@ export function EditableAllocationPreview({
               type="number"
               min={0}
               step="any"
-              value={effective[f.key]}
+              value={effective[f.key] ?? 0}
               onChange={(e) => updateField(f.key, e.target.value)}
               className={`mt-1 w-full rounded-lg border bg-background px-2 py-1 text-xs font-bold outline-none focus:ring-2 focus:ring-primary/30 ${
                 f.valueCls ?? ""

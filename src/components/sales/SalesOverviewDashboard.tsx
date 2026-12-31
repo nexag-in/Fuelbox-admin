@@ -13,12 +13,15 @@ import {
   Download,
   IndianRupee,
   Moon,
+  RotateCcw,
   Search,
   Sun,
   UserPlus,
   Users,
+  UtensilsCrossed,
   XCircle,
 } from "lucide-react";
+import { Modal } from "@/components/ui";
 import { exportClientsWorkbook } from "@/lib/excel-export";
 import { rupee } from "@/lib/finance";
 import {
@@ -32,8 +35,13 @@ import {
 } from "@/lib/schedule";
 import {
   adminResolveSkipRequest,
+  adminRevertSkipRequest,
+  getSkipDisplayStatus,
+  getStickerPublishForDate,
+  type SkipRequestRecord,
   type TfbData,
 } from "@/lib/supabase-data";
+import { TodaysStickersUpdatePanel } from "@/components/shared/TodaysStickersUpdatePanel";
 import { SalesPageHeader } from "./SalesShell";
 
 type Mode = "day" | "month" | "range";
@@ -177,11 +185,19 @@ export function SalesOverviewDashboard({
   const [from, setFrom] = useState(today);
   const [to, setTo] = useState(today);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [stickersModalOpen, setStickersModalOpen] = useState(false);
   const [search, setSearch] = useState("");
-
-  const pendingClientSkips = (data.skipRequests ?? []).filter(
-    (r) => r.status === "pending_admin"
+  const todayPub = useMemo(
+    () => getStickerPublishForDate(data, today),
+    [data, today]
   );
+  const publishedCountToday = [
+    todayPub.breakfast.published,
+    todayPub.lunch.published,
+    todayPub.dinner.published,
+  ].filter(Boolean).length;
+
+  const trackedSkips = (data.skipRequests ?? []).slice(0, 12);
 
   async function resolveClientSkip(requestId: string, approve: boolean) {
     setBusySkip(true);
@@ -190,11 +206,24 @@ export function SalesOverviewDashboard({
       await qc.invalidateQueries({ queryKey: ["tfb-data"] });
       toast.success(
         approve
-          ? "Skip approved & confirmed (+1 working day)!"
-          : "Skip request rejected."
+          ? "Skip confirmed (+1 working day)!"
+          : "Skip request cancelled."
       );
     } catch (e: any) {
       toast.error(e.message || "Failed to update skip request");
+    } finally {
+      setBusySkip(false);
+    }
+  }
+
+  async function revertSkip(req: SkipRequestRecord) {
+    setBusySkip(true);
+    try {
+      await adminRevertSkipRequest({ data, request: req });
+      await qc.invalidateQueries({ queryKey: ["tfb-data"] });
+      toast.success("Skip Reverted / Cancelled — meal & End Date restored.");
+    } catch (e: any) {
+      toast.error(e.message || "Failed to revert skip");
     } finally {
       setBusySkip(false);
     }
@@ -259,6 +288,17 @@ export function SalesOverviewDashboard({
         title="Dashboard"
         right={
           <div className="relative flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setStickersModalOpen(true)}
+              className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-md bg-primary px-3.5 py-2 text-xs font-semibold text-primary-foreground shadow-sm transition hover:bg-primary/90"
+            >
+              <UtensilsCrossed className="size-3.5" />
+              Today&apos;s Stickers Update
+              <span className="rounded-full bg-white/20 px-2 py-0.5 text-[10px] font-bold">
+                {publishedCountToday}/3 Shown
+              </span>
+            </button>
             <div className="flex rounded-full border border-border bg-card p-1">
               {(["day", "month", "range"] as Mode[]).map((v) => (
                 <button
@@ -489,22 +529,24 @@ export function SalesOverviewDashboard({
         />
       </div>
 
-      {/* Pending Client Website Skip Requests */}
-      {pendingClientSkips.length > 0 && (
+      {/* Two-Way Skip Requests, 24h Auto-Approve & Admin Revert */}
+      {trackedSkips.length > 0 && (
         <div className="rounded-2xl border border-warning/60 bg-warning/15 p-4 shadow-sm">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="font-serif text-lg font-bold text-foreground">
-                Client Skip Requests Pending Approval ({pendingClientSkips.length})
+                Skip Confirmations &amp; 24h Auto-Approve Queue ({trackedSkips.length})
               </h2>
               <p className="text-xs text-muted-foreground">
-                Requests sent by active clients from the Clients Website. Approve to skip and carry forward +1 day.
+                Client confirmations, 24-hour auto-approved skips, and admin Revert / Cancel controls.
               </p>
             </div>
           </div>
           <div className="space-y-2">
-            {pendingClientSkips.map((sr) => {
+            {trackedSkips.map((sr) => {
               const client = data.clients.find((c) => c.id === sr.client_id);
+              const display = getSkipDisplayStatus(sr);
+              const canRevert = sr.status !== "reverted" && sr.status !== "rejected";
               return (
                 <div
                   key={sr.id}
@@ -516,30 +558,48 @@ export function SalesOverviewDashboard({
                       {ddmmyyyy(sr.skip_date)}
                     </div>
                     <div className="text-muted-foreground">
-                      Meals:{" "}
+                      {sr.initiated_by === "client" ? "Requested by Client" : "Initiated by Admin"} · Meals:{" "}
                       {sr.meals
                         .map((m) => m.charAt(0).toUpperCase() + m.slice(1))
                         .join(", ")}
+                      {sr.status === "pending_client" ? " · Auto-approves after 24h if unconfirmed" : ""}
                       {sr.reason ? ` · "${sr.reason}"` : ""}
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={busySkip}
-                      onClick={() => resolveClientSkip(sr.id, true)}
-                      className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50"
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                        display.variant === "green"
+                          ? "bg-emerald-100 text-emerald-900"
+                          : display.variant === "blue"
+                            ? "bg-sky-100 text-sky-900"
+                            : display.variant === "red"
+                              ? "bg-rose-100 text-rose-900"
+                              : "bg-amber-100 text-amber-900"
+                      }`}
                     >
-                      <CheckCircle2 className="size-3.5" /> Allow / Approve
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busySkip}
-                      onClick={() => resolveClientSkip(sr.id, false)}
-                      className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg bg-destructive px-3 text-xs font-semibold text-destructive-foreground hover:opacity-90 disabled:opacity-50"
-                    >
-                      <XCircle className="size-3.5" /> Reject
-                    </button>
+                      {display.label}
+                    </span>
+                    {sr.status === "pending_admin" && (
+                      <button
+                        type="button"
+                        disabled={busySkip}
+                        onClick={() => resolveClientSkip(sr.id, true)}
+                        className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg bg-primary px-3 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50"
+                      >
+                        <CheckCircle2 className="size-3.5" /> Allow / Approve
+                      </button>
+                    )}
+                    {canRevert && (
+                      <button
+                        type="button"
+                        disabled={busySkip}
+                        onClick={() => revertSkip(sr)}
+                        className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg border border-border bg-card px-3 text-xs font-semibold text-foreground hover:bg-muted disabled:opacity-50"
+                      >
+                        <RotateCcw className="size-3.5" /> Revert / Cancel
+                      </button>
+                    )}
                   </div>
                 </div>
               );
@@ -646,6 +706,15 @@ export function SalesOverviewDashboard({
           })}
         </div>
       </div>
+      <Modal
+        open={stickersModalOpen}
+        onClose={() => setStickersModalOpen(false)}
+        title="Today's Stickers Update · Live Client Portal Sync"
+        subtitle="Select any day/date to edit menus, mark No Update, or publish with Show"
+        maxWidth="max-w-5xl"
+      >
+        <TodaysStickersUpdatePanel data={data} />
+      </Modal>
     </div>
   );
 }

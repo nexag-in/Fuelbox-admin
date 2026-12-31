@@ -51,7 +51,7 @@ export function exportClientsWorkbook(data: TfbData) {
 
 export function exportAccountWorkbook(
   data: TfbData,
-  account: "food" | "product" | "delivery" | "profit"
+  account: "food" | "kitchen" | "product" | "delivery" | "profit"
 ) {
   const wb = XLSX.utils.book_new();
   const exps = data.expenses.filter(
@@ -78,11 +78,13 @@ export function exportAccountWorkbook(
     "Allocated (INR)":
       account === "food"
         ? a.food_total_amount
-        : account === "product"
-          ? a.product_amount
-          : account === "delivery"
-            ? a.delivery_amount
-            : a.profit_amount,
+        : account === "kitchen"
+          ? Number(a.kitchen_amount ?? 0)
+          : account === "product"
+            ? a.product_amount
+            : account === "delivery"
+              ? a.delivery_amount
+              : a.profit_amount,
     ...(account === "food"
       ? { "70% Open": a.food_open_amount, "30% Reserve": a.food_reserve_amount }
       : {}),

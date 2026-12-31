@@ -1,8 +1,22 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Ban, CalendarDays, CircleCheck, Clock, Search } from "lucide-react";
-import { PAYMENT_METHODS, rupee } from "@/lib/finance";
+import { defaultProfitPerBox, PAYMENT_METHODS, rupee } from "@/lib/finance";
+import {
+  MealWiseBalanceCollectSection,
+  MealWisePaymentSection,
+} from "@/components/shared/MealWisePaymentSection";
+import { UpgradeOrRenewModal } from "@/components/sales/ClientProfileAndGrid";
+import {
+  calculateSlotPlanDefaults,
+  distributePaidAcrossMeals,
+  getActiveMealNames,
+  resolveInitialMealPaymentPlan,
+  sumMealPaymentMap,
+  type MealPaidSplit,
+  type MealSlotPayMap,
+} from "@/lib/meal-payment";
 import {
   buildSubscriptionPlanDays,
   computeEndDate,
@@ -198,7 +212,7 @@ export function SalesBalancePaymentView({ data }: { data: TfbData }) {
   const qc = useQueryClient();
   const [q, setQ] = useState("");
   const [selectedPayId, setSelectedPayId] = useState<string | null>(null);
-  const [amount, setAmount] = useState("");
+  const [payNowByMeal, setPayNowByMeal] = useState<MealPaidSplit>({});
   const [paidOn, setPaidOn] = useState(todayISO());
   const [method, setMethod] = useState<string>("UPI");
   const [dueDate, setDueDate] = useState("");
@@ -225,11 +239,58 @@ export function SalesBalancePaymentView({ data }: { data: TfbData }) {
 
   const selected = list.find((x) => x.payment.id === selectedPayId) ?? list[0];
 
+  const existingPlan = useMemo(() => {
+    if (!selected?.sub) return {};
+    return resolveInitialMealPaymentPlan({
+      meals: selected.sub.meals,
+      scaledMenu: selected.sub.scaled_menu,
+      durationDays: selected.sub.duration_days,
+      schedule: selected.sub.schedule,
+      productRate: selected.sub.product_rate,
+      deliveryRate: selected.sub.delivery_rate,
+      kitchenRate: selected.sub.kitchen_rate ?? data.settings.kitchenPerBox ?? 5,
+      profitRate: selected.sub.profit_rate,
+      storedPlan: selected.sub.target_macros?.mealPaymentPlan,
+      overallTotal: selected.payment.total_amount,
+      overallPaid: selected.payment.paid_amount,
+    });
+  }, [selected, data.settings.kitchenPerBox]);
+
+  useEffect(() => {
+    if (!selected) return;
+    const active = getActiveMealNames(selected.sub?.meals || []);
+    const dues: MealPaidSplit = {};
+    for (const mn of active) {
+      const t = Number(existingPlan[mn]?.total ?? 0);
+      const p = Number(existingPlan[mn]?.paid ?? 0);
+      dues[mn] = Math.max(0, Math.round((t - p) * 100) / 100);
+    }
+    const dueSum = active.reduce((s, mn) => s + Number(dues[mn] ?? 0), 0);
+    setPayNowByMeal(
+      dueSum > 0
+        ? dues
+        : distributePaidAcrossMeals(
+            active,
+            selected.payment.balance_amount,
+            Object.fromEntries(active.map((mn) => [mn, 1]))
+          )
+    );
+  }, [selected?.payment.id]);
+
+  const activeMeals = useMemo(
+    () => getActiveMealNames(selected?.sub?.meals || []),
+    [selected?.sub?.meals]
+  );
+  const amountNum =
+    Math.round(
+      activeMeals.reduce((s, mn) => s + Math.max(0, Number(payNowByMeal[mn] ?? 0)), 0) *
+        100
+    ) / 100;
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (!selected?.client || busy) return;
-    const num = Number(amount);
-    if (!num || num <= 0) {
+    if (!amountNum || amountNum <= 0) {
       toast.error("Enter a valid payment amount.");
       return;
     }
@@ -244,14 +305,16 @@ export function SalesBalancePaymentView({ data }: { data: TfbData }) {
         sub: selected.sub,
         priorAllocs,
         settings: data.settings,
-        amount: num,
+        amount: amountNum,
         paidOn,
         method,
         dueDate: dueDate || selected.payment.balance_due_date,
+        mealPaidNow: payNowByMeal,
       });
       await qc.invalidateQueries({ queryKey: ["tfb-data"] });
-      toast.success(`Recorded balance payment of ${rupee(num)}`);
-      setAmount("");
+      toast.success(
+        `Recorded balance payment of ${rupee(amountNum)} — open Finance → Convert to allocate.`
+      );
     } catch (err: any) {
       toast.error(err.message || "Failed to record balance payment");
     } finally {
@@ -264,7 +327,7 @@ export function SalesBalancePaymentView({ data }: { data: TfbData }) {
       <SalesPageHeader
         eyebrow="Finance"
         title="Balance Payment"
-        subtitle="Select a client with pending balance to collect payment and automatically compute split allocations."
+        subtitle="Select a client with pending balance to collect payment. Recorded bills appear in Finance → Convert to allocate."
       />
 
       <div className="grid gap-6 lg:grid-cols-[340px_1fr]">
@@ -280,10 +343,7 @@ export function SalesBalancePaymentView({ data }: { data: TfbData }) {
               <button
                 key={item.payment.id}
                 type="button"
-                onClick={() => {
-                  setSelectedPayId(item.payment.id);
-                  setAmount(String(item.payment.balance_amount));
-                }}
+                onClick={() => setSelectedPayId(item.payment.id)}
                 className={cn(
                   "w-full cursor-pointer rounded-xl border p-3 text-left text-sm transition-colors hover:bg-secondary",
                   selected?.payment.id === item.payment.id &&
@@ -322,64 +382,76 @@ export function SalesBalancePaymentView({ data }: { data: TfbData }) {
               <p className="mt-1 text-sm text-muted-foreground">
                 Remaining Balance: <strong>{rupee(selected.payment.balance_amount)}</strong>
               </p>
-              <form onSubmit={submit} className="mt-5 grid gap-4 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-muted-foreground">
-                    Payment Amount (₹) *
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    max={selected.payment.balance_amount}
-                    step="0.01"
-                    value={amount}
-                    onChange={(e) => setAmount(e.target.value)}
-                    placeholder={String(selected.payment.balance_amount)}
-                    required
-                    className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm font-bold"
+              <form onSubmit={submit} className="mt-5 space-y-4">
+                {selected.sub ? (
+                  <MealWiseBalanceCollectSection
+                    meals={selected.sub.meals}
+                    existingPlan={existingPlan}
+                    payNowByMeal={payNowByMeal}
+                    onChangePayNow={setPayNowByMeal}
+                    maxBalance={selected.payment.balance_amount}
                   />
+                ) : (
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-muted-foreground">
+                      Payment Amount (₹) *
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      max={selected.payment.balance_amount}
+                      step="0.01"
+                      value={amountNum}
+                      onChange={(e) =>
+                        setPayNowByMeal({ Breakfast: Number(e.target.value) || 0 })
+                      }
+                      className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm font-bold"
+                    />
+                  </div>
+                )}
+                <div className="grid gap-4 sm:grid-cols-3">
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-muted-foreground">
+                      Payment Method
+                    </label>
+                    <select
+                      value={method}
+                      onChange={(e) => setMethod(e.target.value)}
+                      className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm"
+                    >
+                      {PAYMENT_METHODS.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-muted-foreground">
+                      Paid On
+                    </label>
+                    <input
+                      type="date"
+                      value={paidOn}
+                      onChange={(e) => setPaidOn(e.target.value)}
+                      className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-muted-foreground">
+                      Next Due Date (if partial)
+                    </label>
+                    <input
+                      type="date"
+                      value={dueDate}
+                      onChange={(e) => setDueDate(e.target.value)}
+                      className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm"
+                    />
+                  </div>
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-muted-foreground">
-                    Payment Method
-                  </label>
-                  <select
-                    value={method}
-                    onChange={(e) => setMethod(e.target.value)}
-                    className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm"
-                  >
-                    {PAYMENT_METHODS.map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-muted-foreground">
-                    Paid On
-                  </label>
-                  <input
-                    type="date"
-                    value={paidOn}
-                    onChange={(e) => setPaidOn(e.target.value)}
-                    className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-muted-foreground">
-                    Next Due Date (if partial)
-                  </label>
-                  <input
-                    type="date"
-                    value={dueDate}
-                    onChange={(e) => setDueDate(e.target.value)}
-                    className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm"
-                  />
-                </div>
-                <div className="sm:col-span-2">
                   <Button type="submit" disabled={busy}>
-                    OK / Save Balance Payment
+                    Save Balance Payment
                   </Button>
                 </div>
               </form>
@@ -408,10 +480,10 @@ export function SalesConversionView({ data }: { data: TfbData }) {
     "mon_to_sat"
   );
   const [startDate, setStartDate] = useState(todayISO());
-  const [totalAmount, setTotalAmount] = useState("");
-  const [paidAmount, setPaidAmount] = useState("");
+  const [mealPaymentPlan, setMealPaymentPlan] = useState<MealSlotPayMap>({});
   const [method, setMethod] = useState<string>("UPI");
   const [busy, setBusy] = useState(false);
+  const [openFullUpgradeModal, setOpenFullUpgradeModal] = useState(false);
 
   const trials = useMemo(() => {
     const s = q.trim().toLowerCase();
@@ -433,11 +505,49 @@ export function SalesConversionView({ data }: { data: TfbData }) {
 
   const selected = trials.find((t) => t.sub.id === selSubId) ?? trials[0];
 
+  const calcConversionDefaults = useMemo(() => {
+    if (!selected?.sub) return {};
+    return calculateSlotPlanDefaults({
+      scaledMenu: selected.sub.scaled_menu,
+      meals: selected.sub.meals,
+      durationDays,
+      schedule,
+      productRate: data.settings.productPerBox,
+      deliveryRate: data.settings.deliveryPerBox,
+      kitchenRate:
+        selected.sub.kitchen_rate ?? data.settings.kitchenPerBox ?? 5,
+      profitRate: defaultProfitPerBox(
+        selected.sub.meals.length,
+        data.settings
+      ),
+    });
+  }, [selected?.sub, durationDays, schedule, data.settings]);
+
+  useEffect(() => {
+    if (!selected?.sub) return;
+    const active = getActiveMealNames(selected.sub.meals);
+    const next: MealSlotPayMap = {};
+    for (const mn of active) {
+      const t = Number(calcConversionDefaults[mn] ?? 0);
+      next[mn] = { total: t, paid: t };
+    }
+    setMealPaymentPlan(next);
+  }, [selected?.sub.id, durationDays, schedule]);
+
+  const convTotals = useMemo(
+    () =>
+      sumMealPaymentMap(
+        getActiveMealNames(selected?.sub?.meals || []),
+        mealPaymentPlan
+      ),
+    [selected?.sub?.meals, mealPaymentPlan]
+  );
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (!selected?.client || busy) return;
-    const total = Number(totalAmount);
-    const paid = Number(paidAmount) || 0;
+    const total = convTotals.totalAmount;
+    const paid = convTotals.paidAmount;
     if (!total || total <= 0) {
       toast.error("Enter a valid package total amount.");
       return;
@@ -457,11 +567,12 @@ export function SalesConversionView({ data }: { data: TfbData }) {
         paidAmount: paid,
         method,
         dueDate: null,
+        mealPaymentPlan,
       });
       await qc.invalidateQueries({ queryKey: ["tfb-data"] });
-      toast.success(`Converted ${selected.client.name} to Package!`);
-      setTotalAmount("");
-      setPaidAmount("");
+      toast.success(
+        `Converted ${selected.client.name} to Package — bill queued in Finance → Convert!`
+      );
     } catch (err: any) {
       toast.error(err.message || "Failed to convert trial");
     } finally {
@@ -522,82 +633,87 @@ export function SalesConversionView({ data }: { data: TfbData }) {
                 Meals: {selected.sub.meals.map((m) => m.meal).join(" + ")} · Ends{" "}
                 {ddmmyyyy(computeEndDate(startDate, durationDays, schedule))}
               </p>
-              <form onSubmit={submit} className="mt-5 grid gap-4 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-muted-foreground">
-                    Package Days
-                  </label>
-                  <select
-                    value={durationDays}
-                    onChange={(e) => {
-                      const d = Number(e.target.value);
-                      setDurationDays(d);
-                      setSchedule(d === 22 ? "mon_to_fri" : "mon_to_sat");
-                    }}
-                    className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm"
-                  >
-                    <option value={22}>22 Days (Mon–Fri)</option>
-                    <option value={26}>26 Days (Mon–Sat)</option>
-                  </select>
+              <form onSubmit={submit} className="mt-5 space-y-4">
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-muted-foreground">
+                      Package Days
+                    </label>
+                    <select
+                      value={durationDays}
+                      onChange={(e) => {
+                        const d = Number(e.target.value);
+                        setDurationDays(d);
+                        setSchedule(d === 22 ? "mon_to_fri" : "mon_to_sat");
+                      }}
+                      className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm"
+                    >
+                      <option value={22}>22 Days (Mon–Fri)</option>
+                      <option value={26}>26 Days (Mon–Sat)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold text-muted-foreground">
+                      Start Date
+                    </label>
+                    <input
+                      type="date"
+                      value={startDate}
+                      onChange={(e) => setStartDate(e.target.value)}
+                      className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm"
+                    />
+                  </div>
                 </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-muted-foreground">
-                    Start Date
-                  </label>
-                  <input
-                    type="date"
-                    value={startDate}
-                    onChange={(e) => setStartDate(e.target.value)}
-                    className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-muted-foreground">
-                    Package Total (₹) *
-                  </label>
-                  <input
-                    type="number"
-                    min="1"
-                    step="0.01"
-                    value={totalAmount}
-                    onChange={(e) => setTotalAmount(e.target.value)}
-                    required
-                    className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm font-bold"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-muted-foreground">
-                    Paid Now (₹)
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    value={paidAmount}
-                    onChange={(e) => setPaidAmount(e.target.value)}
-                    className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold text-muted-foreground">
-                    Payment Method
-                  </label>
-                  <select
-                    value={method}
-                    onChange={(e) => setMethod(e.target.value)}
-                    className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm"
-                  >
-                    {PAYMENT_METHODS.map((m) => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="flex items-end">
-                  <Button type="submit" disabled={busy}>
-                    OK / Convert to Package
-                  </Button>
+
+                <MealWisePaymentSection
+                  meals={selected.sub.meals}
+                  value={mealPaymentPlan}
+                  defaultTotals={calcConversionDefaults}
+                  onChange={setMealPaymentPlan}
+                  onResetTotals={() =>
+                    setMealPaymentPlan((prev) => {
+                      const next: MealSlotPayMap = {};
+                      for (const mn of getActiveMealNames(selected.sub.meals)) {
+                        next[mn] = {
+                          total: Number(calcConversionDefaults[mn] ?? 0),
+                          paid: Number(prev[mn]?.paid ?? 0),
+                        };
+                      }
+                      return next;
+                    })
+                  }
+                  title="Package Total & Paid Now — Meal-Wise / Overall"
+                />
+
+                <div className="flex flex-wrap items-end justify-between gap-3">
+                  <div className="w-48">
+                    <label className="mb-1 block text-xs font-semibold text-muted-foreground">
+                      Payment Method
+                    </label>
+                    <select
+                      value={method}
+                      onChange={(e) => setMethod(e.target.value)}
+                      className="h-9 w-full rounded-md border border-input bg-card px-3 text-sm"
+                    >
+                      {PAYMENT_METHODS.map((m) => (
+                        <option key={m} value={m}>
+                          {m}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => setOpenFullUpgradeModal(true)}
+                    >
+                      Customize Menu, Days &amp; Recalculate
+                    </Button>
+                    <Button type="submit" disabled={busy}>
+                      Convert to Package
+                    </Button>
+                  </div>
                 </div>
               </form>
             </Card>
@@ -608,6 +724,15 @@ export function SalesConversionView({ data }: { data: TfbData }) {
           )}
         </div>
       </div>
+      {openFullUpgradeModal && selected?.client && (
+        <UpgradeOrRenewModal
+          data={data}
+          client={selected.client}
+          sub={selected.sub}
+          mode="convert"
+          onClose={() => setOpenFullUpgradeModal(false)}
+        />
+      )}
     </div>
   );
 }

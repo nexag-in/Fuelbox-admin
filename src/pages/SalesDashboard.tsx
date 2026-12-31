@@ -29,8 +29,10 @@ import {
   Truck,
   UserPlus,
   Users,
+  UtensilsCrossed,
   Wallet,
 } from "lucide-react";
+import { ItemsIngredientsManager } from "@/components/shared/ItemsIngredientsManager";
 import { ClientListAndProfile } from "@/components/sales/ClientProfileAndGrid";
 import {
   DailyStatusView,
@@ -47,6 +49,7 @@ import {
   SalesConversionView,
   SalesTrackingView,
 } from "@/components/sales/SalesExtraClientViews";
+import { SalesFinanceConvertView } from "@/components/sales/SalesFinanceConvertView";
 import {
   SalesApprovalsView,
   SalesFinanceOverview,
@@ -69,7 +72,11 @@ import {
   type SalesNavItem,
 } from "@/components/sales/SalesShell";
 import { exportClientsWorkbook } from "@/lib/excel-export";
-import type { StaffSession, TfbData } from "@/lib/supabase-data";
+import {
+  getPendingFinanceEntries,
+  type StaffSession,
+  type TfbData,
+} from "@/lib/supabase-data";
 
 export function SalesDashboard({
   data,
@@ -90,6 +97,7 @@ export function SalesDashboard({
   const pendingUnlocksCount = data.unlockRequests.filter(
     (u) => u.status === "pending"
   ).length;
+  const pendingConvertCount = getPendingFinanceEntries(data).length;
 
   const nav: SalesNavItem[] = [
     { to: "/sales", label: "Dashboard", icon: LayoutDashboard, section: "main" },
@@ -144,9 +152,22 @@ export function SalesDashboard({
       section: "main",
     },
     {
+      to: "/sales/items",
+      label: "Items & Ingredients",
+      icon: UtensilsCrossed,
+      section: "main",
+    },
+    {
       to: "/sales/finance",
       label: "Finance",
       icon: Banknote,
+      section: "finance",
+    },
+    {
+      to: "/sales/finance/convert",
+      label: "Convert",
+      icon: ArrowLeftRight,
+      badge: pendingConvertCount,
       section: "finance",
     },
     {
@@ -165,6 +186,12 @@ export function SalesDashboard({
       to: "/sales/finance/food",
       label: "Food Material",
       icon: ShoppingBasket,
+      section: "finance",
+    },
+    {
+      to: "/sales/finance/kitchen",
+      label: "Kitchen",
+      icon: ChefHat,
       section: "finance",
     },
     {
@@ -369,6 +396,7 @@ export function SalesDashboard({
           />
           <Route path="kitchen" element={<SalesKitchenView data={data} />} />
           <Route path="menu" element={<SalesMasterMenuView data={data} />} />
+          <Route path="items" element={<ItemsIngredientsManager data={data} />} />
           <Route
             path="finance"
             element={<SalesFinanceOverview data={data} />}
@@ -404,6 +432,16 @@ export function SalesDashboard({
             }
           />
           <Route
+            path="finance/kitchen"
+            element={
+              <SalesAccountPage
+                data={data}
+                account="kitchen"
+                title="Kitchen"
+              />
+            }
+          />
+          <Route
             path="finance/delivery"
             element={
               <SalesAccountPage
@@ -412,6 +450,10 @@ export function SalesDashboard({
                 title="Delivery"
               />
             }
+          />
+          <Route
+            path="finance/convert"
+            element={<SalesFinanceConvertView data={data} />}
           />
           <Route
             path="finance/approvals"

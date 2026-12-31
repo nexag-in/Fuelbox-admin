@@ -34,6 +34,16 @@ import {
   EditableAllocationPreview,
   sumAllocation,
 } from "@/components/shared/EditableAllocationPreview";
+import { MealWisePaymentSection } from "@/components/shared/MealWisePaymentSection";
+import {
+  calculateSlotPlanDefaults,
+  distributePaidAcrossMeals,
+  distributeTotalAcrossMeals,
+  getActiveMealNames,
+  sumMealPaymentMap,
+  type MealPaidSplit,
+  type MealSlotPayMap,
+} from "@/lib/meal-payment";
 import {
   expandMenuForPerBoxStickers,
   StickerCard,
@@ -43,6 +53,7 @@ import {
   getDisplayIngredients,
   getStandardIngredientPerUnit,
   MEAL_LABEL_MAP,
+  type IngredientUnit,
   type MealType,
 } from "@/lib/master-menu";
 import {
@@ -86,8 +97,10 @@ import {
   type Schedule,
 } from "@/lib/schedule";
 import {
+  catalogItemToMenuIngredient,
   createDirectClient,
   createEnquiry,
+  resolveMasterItemsCatalog,
   updateEnquiry,
   type TfbData,
 } from "@/lib/supabase-data";
@@ -95,11 +108,34 @@ import { Badge, Button, Card } from "../ui";
 
 const LEAD_SOURCES = [
   "Direct TFB Website",
-  "Instagram",
-  "Poster",
+  "Google",
+  "Social Media",
+  "Direct Shop Visit",
   "Gym",
-  "Reference",
+  "Others",
 ] as const;
+
+function normalizeLeadSourceForSelect(
+  src?: string,
+  detail?: string
+): { leadSource: string; leadSourceDetail: string } {
+  const s = (src || "").trim();
+  const d = (detail || "").trim();
+  if ((LEAD_SOURCES as readonly string[]).includes(s)) {
+    return { leadSource: s, leadSourceDetail: d };
+  }
+  if (/instagram|facebook|youtube|social/i.test(s)) {
+    return { leadSource: "Social Media", leadSourceDetail: d || s };
+  }
+  if (s) {
+    return { leadSource: "Others", leadSourceDetail: d ? `${s} (${d})` : s };
+  }
+  return { leadSource: "Direct TFB Website", leadSourceDetail: d };
+}
+
+function isDetailRequiredLeadSource(src: string): boolean {
+  return src === "Social Media" || src === "Gym" || src === "Others";
+}
 
 const DRAFT_STORAGE_KEY = "tfb_new_client_enquiry_draft_v1";
 
@@ -132,6 +168,7 @@ interface NewLeadDraftState {
   totalBoxesInput?: number;
   proteinPerBox?: number;
   productPerBox?: number;
+  kitchenPerBox?: number;
   deliveryPerBox?: number;
   profitPerBoxOverride?: number | null;
   discountType?: "none" | "percent" | "flat";
@@ -364,10 +401,17 @@ export function QuotationGenerator({
   const [editableOverallTotal, setEditableOverallTotal] = useState<
     number | null
   >(initialDraft?.editableOverallTotal ?? null);
+  const [directMealTotalsOverride, setDirectMealTotalsOverride] =
+    useState<MealPaidSplit | null>(null);
+  const [directMealPaidOverride, setDirectMealPaidOverride] =
+    useState<MealPaidSplit | null>(null);
 
   // Internal Pricing Controls (hidden from client view)
   const [productPerBox, setProductPerBox] = useState<number>(
     initialDraft?.productPerBox ?? data.settings.productPerBox
+  );
+  const [kitchenPerBox, setKitchenPerBox] = useState<number>(
+    initialDraft?.kitchenPerBox ?? data.settings.kitchenPerBox ?? 5
   );
   const [deliveryPerBox, setDeliveryPerBox] = useState<number>(
     initialDraft?.deliveryPerBox ?? data.settings.deliveryPerBox
@@ -401,7 +445,7 @@ export function QuotationGenerator({
     Record<string, ScaledMeal>
   >(initialDraft?.editedMealsByKey ?? {});
   const [addingToMealKey, setAddingToMealKey] = useState<string | null>(null);
-  const [newIngSelection, setNewIngSelection] = useState<string>("Egg");
+  const [newIngSelection, setNewIngSelection] = useState<string>("Chicken");
   const [editingMenuKey, setEditingMenuKey] = useState<string | null>(null);
 
   const skipAutoMenuResetRef = useRef<boolean>(
@@ -458,7 +502,10 @@ export function QuotationGenerator({
     setDirectPaymentMethod("UPI");
     setDirectDueDate(addDays(todayISO(), 5));
     setEditableOverallTotal(null);
+    setDirectMealTotalsOverride(null);
+    setDirectMealPaidOverride(null);
     setProductPerBox(data.settings.productPerBox);
+    setKitchenPerBox(data.settings.kitchenPerBox ?? 5);
     setDeliveryPerBox(data.settings.deliveryPerBox);
     setProfitPerBoxOverride(null);
     setDiscountType("none");
@@ -507,8 +554,12 @@ export function QuotationGenerator({
       (editingEnquiryRecord.activity as ActivityLevel) ||
         "Gym / Moderately Active (3–5 days/wk)"
     );
-    setLeadSource(editingEnquiryRecord.lead_source || "Direct TFB Website");
-    setLeadSourceDetail(editingEnquiryRecord.lead_source_detail || "");
+    const normLead = normalizeLeadSourceForSelect(
+      editingEnquiryRecord.lead_source,
+      editingEnquiryRecord.lead_source_detail
+    );
+    setLeadSource(normLead.leadSource);
+    setLeadSourceDetail(normLead.leadSourceDetail);
 
     const parsedMeals: MealType[] =
       editingEnquiryRecord.meals && editingEnquiryRecord.meals.length > 0
@@ -566,6 +617,10 @@ export function QuotationGenerator({
     setProductPerBox(
       editingEnquiryRecord.product_cost_per_box ?? data.settings.productPerBox
     );
+    setKitchenPerBox(
+      editingEnquiryRecord.kitchen_cost_per_box ??
+        Number(cTargets.kitchenPerBox ?? data.settings.kitchenPerBox ?? 5)
+    );
     setDeliveryPerBox(
       editingEnquiryRecord.delivery_cost_per_box ?? data.settings.deliveryPerBox
     );
@@ -581,7 +636,12 @@ export function QuotationGenerator({
     }
     setEditedMealsByKey(mealMap);
     setShowPreview(true);
-  }, [editingEnquiryRecord, data.settings.productPerBox, data.settings.deliveryPerBox]);
+  }, [
+    editingEnquiryRecord,
+    data.settings.productPerBox,
+    data.settings.kitchenPerBox,
+    data.settings.deliveryPerBox,
+  ]);
 
   // Persist draft across tab switches when creating a new Lead/Direct entry
   useEffect(() => {
@@ -615,6 +675,7 @@ export function QuotationGenerator({
       totalBoxesInput,
       proteinPerBox,
       productPerBox,
+      kitchenPerBox,
       deliveryPerBox,
       profitPerBoxOverride,
       discountType,
@@ -663,6 +724,7 @@ export function QuotationGenerator({
     totalBoxesInput,
     proteinPerBox,
     productPerBox,
+    kitchenPerBox,
     deliveryPerBox,
     profitPerBoxOverride,
     discountType,
@@ -833,6 +895,7 @@ export function QuotationGenerator({
         selectedMeals,
         trialDays,
         productPerBox,
+        kitchenPerBox,
         profitPerBox,
         deliveryPerBox,
         discountType,
@@ -843,6 +906,7 @@ export function QuotationGenerator({
       selectedMeals,
       trialDays,
       productPerBox,
+      kitchenPerBox,
       profitPerBox,
       deliveryPerBox,
       discountType,
@@ -850,32 +914,13 @@ export function QuotationGenerator({
     ]
   );
 
-  const knownIngredientCatalog = useMemo(() => {
-    const map = new Map<string, (typeof data.masterMenu)[number]["ingredients"][number]>();
-    for (const meal of data.masterMenu) {
-      for (const d of getDisplayIngredients(meal.ingredients)) {
-        const key = d.name.toLowerCase();
-        if (!map.has(key)) {
-          if (d.isIncludedCore) {
-            const perUnit = getStandardIngredientPerUnit(d.name, d.unit);
-            map.set(key, {
-              ...d.raw,
-              name: d.name,
-              qty: d.qty,
-              unit: d.unit,
-              unitCost: d.cost / Math.max(1, d.qty),
-              costLabel: d.costLabel,
-              baseCost: d.cost,
-              ...perUnit,
-            });
-          } else {
-            map.set(key, { ...d.raw, name: d.name });
-          }
-        }
-      }
-    }
-    return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
-  }, [data.masterMenu]);
+  const knownIngredientCatalog = useMemo(
+    () =>
+      resolveMasterItemsCatalog(data).map((item) =>
+        catalogItemToMenuIngredient(item, item.id)
+      ),
+    [data]
+  );
 
   function updateInlineMeal(updatedMeal: ScaledMeal) {
     const key = `${updatedMeal.day}:${updatedMeal.meal}`;
@@ -902,7 +947,7 @@ export function QuotationGenerator({
         id: `${mealObj.day.toLowerCase().slice(0, 3)}-${mealObj.meal}-add-${Date.now()}`,
         qty: 0, // Baseline qty=0 so adding this item adds full macro contribution
         scaledQty: matched.unit === "included" ? 1 : matched.qty,
-        scaledCost: matched.unit === "included" ? matched.baseCost : matched.baseCost,
+        scaledCost: matched.baseCost,
         isScaled: true,
       }
       : {
@@ -937,6 +982,7 @@ export function QuotationGenerator({
         durationDays,
         schedule,
         productPerBox,
+        kitchenPerBox,
         profitPerBox,
         deliveryPerBox,
         discountType,
@@ -950,6 +996,7 @@ export function QuotationGenerator({
       durationDays,
       schedule,
       productPerBox,
+      kitchenPerBox,
       profitPerBox,
       deliveryPerBox,
       discountType,
@@ -969,6 +1016,7 @@ export function QuotationGenerator({
           0,
           effectiveOverallTotal -
             pricing.totalProductCost -
+            pricing.totalKitchenCost -
             pricing.totalDeliveryCost -
             pricing.totalProfit
         )
@@ -1008,7 +1056,7 @@ export function QuotationGenerator({
           ? mealEntries.reduce((s, e) => s + e.scaledCost, 0) / mealEntries.length
           : 0;
       const unitRate = Math.round(
-        avgFood + productPerBox + profitPerBox + deliveryPerBox
+        avgFood + productPerBox + kitchenPerBox + profitPerBox + deliveryPerBox
       );
       const rawSubtotal = Math.round(unitRate * totalMealBoxes);
       return {
@@ -1048,6 +1096,7 @@ export function QuotationGenerator({
     durationDays,
     scaledMenu,
     productPerBox,
+    kitchenPerBox,
     profitPerBox,
     deliveryPerBox,
     effectiveOverallTotal,
@@ -1064,6 +1113,79 @@ export function QuotationGenerator({
     [scaledMenu, selectedMeals, durationDays, schedule]
   );
 
+  const directMealSlots = useMemo(
+    () =>
+      selectedMeals.map((m) => ({
+        meal: MEAL_LABEL_MAP[m],
+        time: mealTimes[m],
+        boxes: customerType === "box" ? mealBoxCounts[m] || 1 : 1,
+      })),
+    [selectedMeals, mealTimes, customerType, mealBoxCounts]
+  );
+
+  const calcDirectMealDefaults = useMemo(
+    () =>
+      calculateSlotPlanDefaults({
+        scaledMenu,
+        meals: directMealSlots,
+        durationDays,
+        schedule,
+        productRate: productPerBox,
+        deliveryRate: deliveryPerBox,
+        kitchenRate: kitchenPerBox,
+        profitRate: profitPerBox,
+        discountType,
+        discountValue,
+        totalBoxesOverride: effectiveTotalBoxesOverride,
+      }),
+    [
+      scaledMenu,
+      directMealSlots,
+      durationDays,
+      schedule,
+      productPerBox,
+      deliveryPerBox,
+      kitchenPerBox,
+      profitPerBox,
+      discountType,
+      discountValue,
+      effectiveTotalBoxesOverride,
+    ]
+  );
+
+  const directMealPaymentPlan = useMemo<MealSlotPayMap>(() => {
+    const active = getActiveMealNames(directMealSlots);
+    const totals = directMealTotalsOverride
+      ? directMealTotalsOverride
+      : editableOverallTotal !== null
+        ? distributeTotalAcrossMeals(
+            active,
+            Math.max(0, editableOverallTotal),
+            calcDirectMealDefaults
+          )
+        : calcDirectMealDefaults;
+    const paids = directMealPaidOverride
+      ? directMealPaidOverride
+      : directPaidAmount !== null
+        ? distributePaidAcrossMeals(active, Math.max(0, directPaidAmount), totals)
+        : totals;
+    const out: MealSlotPayMap = {};
+    for (const mn of active) {
+      out[mn] = {
+        total: Number(totals[mn] ?? 0),
+        paid: Number(paids[mn] ?? 0),
+      };
+    }
+    return out;
+  }, [
+    directMealSlots,
+    directMealTotalsOverride,
+    directMealPaidOverride,
+    editableOverallTotal,
+    directPaidAmount,
+    calcDirectMealDefaults,
+  ]);
+
   const allocationSourceTotal =
     entryMode === "direct" && directSaveToClient && directPaidAmount !== null
       ? directPaidAmount
@@ -1076,6 +1198,7 @@ export function QuotationGenerator({
         totalBoxes: pricing.totalBoxes,
         productRate: productPerBox,
         deliveryRate: deliveryPerBox,
+        kitchenRate: kitchenPerBox,
         profitRate: profitPerBox,
         foodOpenPct: data.settings.foodOpenPct,
         foodReservePct: data.settings.foodReservePct,
@@ -1085,6 +1208,7 @@ export function QuotationGenerator({
       pricing.totalBoxes,
       productPerBox,
       deliveryPerBox,
+      kitchenPerBox,
       profitPerBox,
       data.settings.foodOpenPct,
       data.settings.foodReservePct,
@@ -1187,6 +1311,16 @@ export function QuotationGenerator({
       return false;
     }
     setPhoneError("");
+    if (isDetailRequiredLeadSource(leadSource) && !leadSourceDetail.trim()) {
+      const lbl =
+        leadSource === "Social Media"
+          ? "Social Media platform (e.g. Instagram, Facebook, YouTube)"
+          : leadSource === "Gym"
+            ? "Gym name"
+            : "custom Lead Source details";
+      toast.error(`Please enter the ${lbl}.`);
+      return false;
+    }
     return true;
   }
 
@@ -1222,10 +1356,9 @@ export function QuotationGenerator({
         goal,
         activity,
         leadSource,
-        leadSourceDetail:
-          leadSource === "Gym" || leadSource === "Reference"
-            ? leadSourceDetail.trim()
-            : "",
+        leadSourceDetail: isDetailRequiredLeadSource(leadSource)
+          ? leadSourceDetail.trim()
+          : "",
         targetProtein: dailyTargets.protein,
         targetCarbs: dailyTargets.carbs,
         targetFat: dailyTargets.fat,
@@ -1251,6 +1384,7 @@ export function QuotationGenerator({
         scaledMenu,
         avgFoodPerBox: effectiveAvgFoodPerBox,
         productCostPerBox: productPerBox,
+        kitchenCostPerBox: kitchenPerBox,
         profitPerBox,
         deliveryCostPerBox: deliveryPerBox,
         discountType,
@@ -1302,10 +1436,9 @@ export function QuotationGenerator({
         goal,
         activity,
         leadSource,
-        leadSourceDetail:
-          leadSource === "Gym" || leadSource === "Reference"
-            ? leadSourceDetail.trim()
-            : "",
+        leadSourceDetail: isDetailRequiredLeadSource(leadSource)
+          ? leadSourceDetail.trim()
+          : "",
         dietPreference,
         customerType,
         proteinPerBox,
@@ -1335,8 +1468,10 @@ export function QuotationGenerator({
         dueDate: effectiveOverallTotal - paidNow > 0 ? directDueDate : null,
         productRate: productPerBox,
         deliveryRate: deliveryPerBox,
+        kitchenRate: kitchenPerBox,
         profitRate: profitPerBox,
         customAllocation,
+        mealPaymentPlan: directMealPaymentPlan,
         notes: "Direct client added (skipped Enquiries)",
       });
 
@@ -1353,7 +1488,7 @@ export function QuotationGenerator({
       }
 
       toast.success(
-        `Saved ${name.trim()} (${client.code}) directly to Clients & split funds!`
+        `Saved ${name.trim()} (${client.code}) directly to Clients — payment queued in Finance → Convert!`
       );
       resetAllFormFields();
       onDirectSaved?.(client.id);
@@ -1395,10 +1530,9 @@ export function QuotationGenerator({
         goal,
         activity,
         leadSource,
-        leadSourceDetail:
-          leadSource === "Gym" || leadSource === "Reference"
-            ? leadSourceDetail.trim()
-            : "",
+        leadSourceDetail: isDetailRequiredLeadSource(leadSource)
+          ? leadSourceDetail.trim()
+          : "",
         targetProtein: dailyTargets.protein,
         targetCarbs: dailyTargets.carbs,
         targetFat: dailyTargets.fat,
@@ -1423,6 +1557,7 @@ export function QuotationGenerator({
         scaledMenu,
         avgFoodPerBox: effectiveAvgFoodPerBox,
         productCostPerBox: productPerBox,
+        kitchenCostPerBox: kitchenPerBox,
         profitPerBox,
         deliveryCostPerBox: deliveryPerBox,
         discountType,
@@ -1543,9 +1678,9 @@ export function QuotationGenerator({
         </div>
       )}
 
-      <div className="grid gap-6 xl:grid-cols-12">
-        <div className="space-y-5 xl:col-span-7">
-          <Card className="p-5 shadow-card">
+      <div className="grid gap-7 xl:grid-cols-12">
+        <div className="space-y-6 xl:col-span-7">
+          <Card className="p-6 shadow-card">
             <div className="mb-4 flex items-center justify-between">
               <div>
                 <p className="text-xs font-semibold uppercase tracking-widest text-primary">
@@ -1598,7 +1733,7 @@ export function QuotationGenerator({
               </div>
             </div>
 
-            <div className="grid gap-3 sm:grid-cols-2">
+            <div className="grid gap-4 sm:grid-cols-2">
               <div>
                 <label className="text-xs font-semibold text-muted-foreground">
                   Customer Name *
@@ -1776,7 +1911,7 @@ export function QuotationGenerator({
               </div>
             )}
 
-            <div className="mt-4 grid gap-3 sm:grid-cols-3">
+            <div className="mt-5 grid gap-4 sm:grid-cols-3">
               <div>
                 <label className="text-xs font-semibold text-muted-foreground">
                   Diet Preference *
@@ -1786,7 +1921,7 @@ export function QuotationGenerator({
                   onChange={(e) =>
                     setDietPreference(e.target.value as DietPreference)
                   }
-                  className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm font-semibold text-primary"
+                  className="mt-1.5 w-full rounded-xl border bg-card px-3 py-2 text-sm font-semibold text-primary"
                 >
                   <option value="Pure Veg">Pure Veg</option>
                   <option value="Eggetarian">Eggetarian (Veg + Egg)</option>
@@ -1795,12 +1930,18 @@ export function QuotationGenerator({
               </div>
               <div>
                 <label className="text-xs font-semibold text-muted-foreground">
-                  Lead Source
+                  Lead Source *
                 </label>
                 <select
                   value={leadSource}
-                  onChange={(e) => setLeadSource(e.target.value)}
-                  className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm"
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setLeadSource(next);
+                    if (!isDetailRequiredLeadSource(next)) {
+                      setLeadSourceDetail("");
+                    }
+                  }}
+                  className="mt-1.5 w-full rounded-xl border bg-card px-3 py-2 text-sm"
                 >
                   {LEAD_SOURCES.map((src) => (
                     <option key={src} value={src}>
@@ -1809,27 +1950,34 @@ export function QuotationGenerator({
                   ))}
                 </select>
               </div>
-              {(leadSource === "Gym" || leadSource === "Reference") && (
+              {isDetailRequiredLeadSource(leadSource) && (
                 <div>
                   <label className="text-xs font-semibold text-muted-foreground">
-                    {leadSource === "Gym"
-                      ? "Gym Name (Optional)"
-                      : "Referrer Name (Optional)"}
+                    {leadSource === "Social Media"
+                      ? "Platform Name *"
+                      : leadSource === "Gym"
+                        ? "Gym Name *"
+                        : "Custom Source Details *"}
                   </label>
                   <input
+                    required
                     value={leadSourceDetail}
                     onChange={(e) => setLeadSourceDetail(e.target.value)}
                     placeholder={
-                      leadSource === "Gym" ? "Enter Gym Name" : "Enter Referrer Name"
+                      leadSource === "Social Media"
+                        ? "e.g. Instagram, Facebook, YouTube"
+                        : leadSource === "Gym"
+                          ? "Enter Gym Name"
+                          : "Enter custom source details"
                     }
-                    className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm"
+                    className="mt-1.5 w-full rounded-xl border bg-card px-3 py-2 text-sm"
                   />
                 </div>
               )}
             </div>
           </Card>
 
-          <Card className="p-5 shadow-card">
+          <Card className="p-6 shadow-card">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <p className="text-xs font-semibold uppercase tracking-widest text-primary">
@@ -2407,7 +2555,7 @@ export function QuotationGenerator({
                 <span className="font-bold">{rupee(effectiveTotalFoodCost)}</span>
               </div>
 
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                 <div>
                   <label className="text-[11px] font-semibold text-muted-foreground">
                     Box / box
@@ -2423,6 +2571,23 @@ export function QuotationGenerator({
                   />
                   <div className="mt-0.5 text-[11px] text-muted-foreground">
                     {rupee(pricing.totalProductCost)}
+                  </div>
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold text-muted-foreground">
+                    Kitchen / box
+                  </label>
+                  <input
+                    type="number"
+                    value={kitchenPerBox}
+                    onChange={(e) => {
+                      setKitchenPerBox(Number(e.target.value) || 0);
+                      setEditableOverallTotal(null);
+                    }}
+                    className="mt-1 w-full rounded-xl border px-2.5 py-1.5 text-sm font-semibold"
+                  />
+                  <div className="mt-0.5 text-[11px] text-muted-foreground">
+                    {rupee(pricing.totalKitchenCost)}
                   </div>
                 </div>
                 <div>
@@ -2515,6 +2680,7 @@ export function QuotationGenerator({
                         setEditableOverallTotal(
                           Number.isFinite(raw) ? Math.max(0, raw) : 0
                         );
+                        setDirectMealTotalsOverride(null);
                         setCustomAllocation(null);
                       }}
                       className="w-full rounded-xl border border-white/25 bg-white/10 px-3 py-1.5 text-2xl font-bold text-white focus:border-white focus:outline-none"
@@ -2522,7 +2688,10 @@ export function QuotationGenerator({
                     {editableOverallTotal !== null && (
                       <button
                         type="button"
-                        onClick={() => setEditableOverallTotal(null)}
+                        onClick={() => {
+                          setEditableOverallTotal(null);
+                          setDirectMealTotalsOverride(null);
+                        }}
                         className="shrink-0 rounded-lg border border-white/25 px-2 py-1 text-[11px] font-semibold hover:bg-white/10"
                         title="Reset to auto calculated total"
                       >
@@ -2565,55 +2734,65 @@ export function QuotationGenerator({
                     Save to Direct Client (Skip Enquiries &amp; Activate Immediately)
                   </label>
                   {directSaveToClient && (
-                    <div className="grid grid-cols-2 gap-2 border-t border-primary/15 pt-2 text-xs">
-                      <div>
-                        <label className="font-semibold text-muted-foreground">
-                          Amount Paid (₹)
-                        </label>
-                        <input
-                          type="number"
-                          min={0}
-                          value={
-                            directPaidAmount !== null
-                              ? directPaidAmount
-                              : effectiveOverallTotal
+                    <div className="space-y-3 border-t border-primary/15 pt-2 text-xs">
+                      <MealWisePaymentSection
+                        compact
+                        meals={directMealSlots}
+                        value={directMealPaymentPlan}
+                        defaultTotals={calcDirectMealDefaults}
+                        onChange={(next) => {
+                          const active = getActiveMealNames(directMealSlots);
+                          const sums = sumMealPaymentMap(active, next);
+                          const totalsMap: MealPaidSplit = {};
+                          const paidsMap: MealPaidSplit = {};
+                          for (const mn of active) {
+                            totalsMap[mn] = Number(next[mn]?.total ?? 0);
+                            paidsMap[mn] = Number(next[mn]?.paid ?? 0);
                           }
-                          onChange={(e) => {
-                            setDirectPaidAmount(Math.max(0, Number(e.target.value) || 0));
-                            setCustomAllocation(null);
-                          }}
-                          className="mt-1 w-full rounded-xl border bg-card px-2.5 py-1.5 font-bold text-emerald-700"
-                        />
-                      </div>
-                      <div>
-                        <label className="font-semibold text-muted-foreground">
-                          Method
-                        </label>
-                        <select
-                          value={directPaymentMethod}
-                          onChange={(e) => setDirectPaymentMethod(e.target.value)}
-                          className="mt-1 w-full rounded-xl border bg-card px-2 py-1.5"
-                        >
-                          {PAYMENT_METHODS.map((pm) => (
-                            <option key={pm} value={pm}>
-                              {pm}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                      {customerType === "normal" && (
+                          setDirectMealTotalsOverride(totalsMap);
+                          setDirectMealPaidOverride(paidsMap);
+                          setEditableOverallTotal(sums.totalAmount);
+                          setDirectPaidAmount(sums.paidAmount);
+                          setCustomAllocation(null);
+                        }}
+                        onResetTotals={() => {
+                          setDirectMealTotalsOverride(null);
+                          setEditableOverallTotal(null);
+                        }}
+                        title="Direct Client Total & Paid — Meal-Wise / Overall"
+                      />
+
+                      <div className="grid grid-cols-2 gap-2">
                         <div>
                           <label className="font-semibold text-muted-foreground">
-                            Start Date
+                            Method
                           </label>
-                          <input
-                            type="date"
-                            value={startDate}
-                            onChange={(e) => setStartDate(e.target.value)}
+                          <select
+                            value={directPaymentMethod}
+                            onChange={(e) => setDirectPaymentMethod(e.target.value)}
                             className="mt-1 w-full rounded-xl border bg-card px-2 py-1.5"
-                          />
+                          >
+                            {PAYMENT_METHODS.map((pm) => (
+                              <option key={pm} value={pm}>
+                                {pm}
+                              </option>
+                            ))}
+                          </select>
                         </div>
-                      )}
+                        {customerType === "normal" && (
+                          <div>
+                            <label className="font-semibold text-muted-foreground">
+                              Start Date
+                            </label>
+                            <input
+                              type="date"
+                              value={startDate}
+                              onChange={(e) => setStartDate(e.target.value)}
+                              className="mt-1 w-full rounded-xl border bg-card px-2 py-1.5"
+                            />
+                          </div>
+                        )}
+                      </div>
                       {effectiveOverallTotal -
                         (directPaidAmount !== null
                           ? directPaidAmount
@@ -2636,25 +2815,10 @@ export function QuotationGenerator({
                 </div>
               )}
 
-              <EditableAllocationPreview
-                compact
-                boxes={pricing.totalBoxes}
-                targetAmount={allocationSourceTotal}
-                autoSplit={autoAllocationPreview}
-                foodOpenPct={data.settings.foodOpenPct}
-                foodReservePct={data.settings.foodReservePct}
-                productRate={productPerBox}
-                deliveryRate={deliveryPerBox}
-                profitRate={profitPerBox}
-                onRatesChange={(nextRates) => {
-                  setProductPerBox(nextRates.productRate);
-                  setDeliveryPerBox(nextRates.deliveryRate);
-                  setProfitPerBoxOverride(nextRates.profitRate);
-                  setCustomAllocation(null);
-                }}
-                value={customAllocation}
-                onChange={setCustomAllocation}
-              />
+              <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-900">
+                Customer payments are NOT auto-split into Finance dashboards here. Open{" "}
+                <span className="font-bold">Finance → Convert</span> after saving to review Breakfast / Lunch / Dinner amounts and convert into Finance.
+              </div>
 
               <div className="flex flex-col gap-2 pt-1">
                 <Button
@@ -3213,51 +3377,88 @@ export function QuotationGenerator({
                                 </span>
                               </div>
 
-                              {/* Inline Ingredient Rows (25 Core Weighed Ingredients Only) */}
+                              {/* Inline Ingredient Rows (Clean Edit — Manual Custom Quantities Not Blocked by Auto-Scale Range) */}
                               <div className="space-y-1.5">
                                 {getDisplayIngredients(m.ingredients).map(
                                   (d, _vIdx, visibleList) => {
                                     const ing = d.raw;
                                     const idx = d.sourceIndex;
-                                    const cap = INGREDIENT_PORTION_CAPS[d.name];
-                                    const step =
-                                      d.name === "Oats"
-                                        ? 30
-                                        : d.unit === "pcs"
-                                          ? 1
-                                          : 5;
-                                    const minQty = cap ? cap.min : 0;
-                                    const maxQty = cap ? cap.max : undefined;
-                                    const clampEditorQty = (val: number) => {
-                                      const clampedLow = Math.max(minQty, val);
-                                      return maxQty !== undefined
-                                        ? Math.min(maxQty, clampedLow)
-                                        : clampedLow;
-                                    };
+                                    const cap =
+                                      ing.minQty != null && ing.maxQty != null
+                                        ? { min: ing.minQty, max: ing.maxQty }
+                                        : INGREDIENT_PORTION_CAPS[d.name];
+                                    const step = d.unit === "pcs" ? 1 : 5;
+                                    const matchedCatalog = knownIngredientCatalog.find(
+                                      (cat) =>
+                                        cat.name.toLowerCase() ===
+                                        (d.isIncludedCore ? d.name : ing.name)
+                                          .trim()
+                                          .toLowerCase()
+                                    );
                                     return (
                                       <div
                                         key={ing.id}
                                         className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-card px-2.5 py-1.5 text-xs ring-1 ring-border/60"
                                       >
-                                        <input
-                                          type="text"
-                                          value={d.isIncludedCore ? d.name : ing.name}
+                                        <select
+                                          value={
+                                            matchedCatalog
+                                              ? matchedCatalog.name
+                                              : "__custom__"
+                                          }
                                           disabled={d.isIncludedCore}
                                           onChange={(e) => {
+                                            const tmpl = knownIngredientCatalog.find(
+                                              (c) => c.name === e.target.value
+                                            );
+                                            if (!tmpl) return;
                                             const next = m.ingredients.map(
                                               (it, i) =>
                                                 i === idx
-                                                  ? { ...it, name: e.target.value }
+                                                  ? {
+                                                      ...tmpl,
+                                                      id: it.id,
+                                                      qty:
+                                                        it.qty === 0
+                                                          ? 0
+                                                          : tmpl.qty,
+                                                      scaledQty:
+                                                        tmpl.unit === "included"
+                                                          ? 1
+                                                          : tmpl.qty,
+                                                      scaledCost: tmpl.baseCost,
+                                                      isScaled: true,
+                                                    }
                                                   : it
                                             );
                                             updateInlineMeal(
                                               recalculateEditedMeal(m, next)
                                             );
                                           }}
-                                          className="min-w-[110px] flex-1 rounded border border-transparent bg-transparent px-1 py-0.5 text-xs font-medium text-foreground hover:border-border focus:border-primary focus:outline-none disabled:hover:border-transparent"
-                                        />
+                                          aria-label="Select item or ingredient"
+                                          className="min-w-[130px] flex-1 rounded-md border bg-background px-2 py-1 text-xs font-semibold text-foreground disabled:opacity-70"
+                                        >
+                                          {knownIngredientCatalog.map((item) => (
+                                            <option
+                                              key={item.name}
+                                              value={item.name}
+                                            >
+                                              {item.name}
+                                            </option>
+                                          ))}
+                                          {!matchedCatalog && (
+                                            <option value="__custom__">
+                                              {d.isIncludedCore
+                                                ? d.name
+                                                : ing.name}
+                                            </option>
+                                          )}
+                                        </select>
                                         {cap && (
-                                          <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                                          <span
+                                            className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground"
+                                            title="Auto-scale range (custom entries are unrestricted)"
+                                          >
                                             {cap.min}–{cap.max}
                                             {d.unit}
                                           </span>
@@ -3273,16 +3474,17 @@ export function QuotationGenerator({
                                               <button
                                                 type="button"
                                                 onClick={() => {
-                                                  const nextQty = clampEditorQty(
+                                                  const nextQty = Math.max(
+                                                    0,
                                                     ing.scaledQty - step
                                                   );
                                                   const next = m.ingredients.map(
                                                     (it, i) =>
                                                       i === idx
                                                         ? {
-                                                          ...it,
-                                                          scaledQty: nextQty,
-                                                        }
+                                                            ...it,
+                                                            scaledQty: nextQty,
+                                                          }
                                                         : it
                                                   );
                                                   updateInlineMeal(
@@ -3290,48 +3492,47 @@ export function QuotationGenerator({
                                                   );
                                                 }}
                                                 className="px-1.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-                                                title={`Decrease by ${step}${d.unit}${cap ? ` (min ${cap.min}${d.unit})` : ""}`}
+                                                title={`Decrease by ${step}${d.unit}`}
                                               >
                                                 <Minus className="h-3 w-3" />
                                               </button>
                                               <input
                                                 type="number"
-                                                min={minQty}
-                                                max={maxQty}
+                                                min={0}
                                                 step={step}
                                                 value={ing.scaledQty}
                                                 onChange={(e) => {
-                                                  const nextQty = clampEditorQty(
+                                                  const nextQty = Math.max(
+                                                    0,
                                                     Number(e.target.value) || 0
                                                   );
                                                   const next = m.ingredients.map(
                                                     (it, i) =>
                                                       i === idx
                                                         ? {
-                                                          ...it,
-                                                          scaledQty: nextQty,
-                                                        }
+                                                            ...it,
+                                                            scaledQty: nextQty,
+                                                          }
                                                         : it
                                                   );
                                                   updateInlineMeal(
                                                     recalculateEditedMeal(m, next)
                                                   );
                                                 }}
-                                                className="w-12 bg-transparent text-center text-xs font-bold text-primary focus:outline-none"
+                                                className="w-14 bg-transparent text-center text-xs font-bold text-primary focus:outline-none"
                                               />
                                               <button
                                                 type="button"
                                                 onClick={() => {
-                                                  const nextQty = clampEditorQty(
-                                                    ing.scaledQty + step
-                                                  );
+                                                  const nextQty =
+                                                    ing.scaledQty + step;
                                                   const next = m.ingredients.map(
                                                     (it, i) =>
                                                       i === idx
                                                         ? {
-                                                          ...it,
-                                                          scaledQty: nextQty,
-                                                        }
+                                                            ...it,
+                                                            scaledQty: nextQty,
+                                                          }
                                                         : it
                                                   );
                                                   updateInlineMeal(
@@ -3339,7 +3540,7 @@ export function QuotationGenerator({
                                                   );
                                                 }}
                                                 className="px-1.5 py-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-                                                title={`Increase by ${step}${d.unit}${cap ? ` (max ${cap.max}${d.unit})` : ""}`}
+                                                title={`Increase by ${step}${d.unit}`}
                                               >
                                                 <Plus className="h-3 w-3" />
                                               </button>
@@ -3375,7 +3576,7 @@ export function QuotationGenerator({
                                       onChange={(e) =>
                                         setNewIngSelection(e.target.value)
                                       }
-                                      className="flex-1 rounded-md border bg-background px-2 py-1 text-xs"
+                                      className="flex-1 rounded-md border bg-background px-2 py-1 text-xs font-semibold"
                                     >
                                       {knownIngredientCatalog.map((item) => (
                                         <option key={item.name} value={item.name}>

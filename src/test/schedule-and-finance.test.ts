@@ -7,11 +7,24 @@ import {
   resolvePaymentSplit,
 } from "../lib/finance";
 import {
+  addExpense,
+  computeMealSlotBillBreakdown,
   encodePaymentEntryNotes,
   evaluateUnifiedFoodExpenseFunding,
   getPaymentEntryEditSnapshot,
+  getSkipDisplayStatus,
+  isPaymentEntryConverted,
+  isSkipAutoApproveDue,
   parsePaymentEntryNotes,
 } from "../lib/supabase-data";
+import {
+  calculateSlotPlanDefaults,
+  distributePaidAcrossMeals,
+  distributeTotalAcrossMeals,
+  encodeMealPayTag,
+  extractMealPayFromNotes,
+  sumMealPaymentMap,
+} from "../lib/meal-payment";
 import { computeEodSummary } from "../lib/eod-report";
 import {
   allocateTotalBoxesBySlot,
@@ -352,6 +365,7 @@ describe("Schedule Carry-Forward & 70/30 Financial Split", () => {
         accountSummaries: {
           product: { opening: 0, allocated: 0, expenses: 0, balance: 0, purchases: 0 },
           delivery: { opening: 0, allocated: 0, expenses: 0, balance: 0, purchases: 0 },
+          kitchen: { opening: 0, allocated: 0, expenses: 0, balance: 0, purchases: 0 },
           profit: { opening: 0, allocated: 0, manualIncome: 0, expenses: 0, balance: 0, purchases: 0 },
           foodOpen: { opening: 0, allocated: 0, expenses: 0, balance: 0, purchases: 0 },
           foodReserve: {
@@ -533,5 +547,395 @@ describe("Schedule Carry-Forward & 70/30 Financial Split", () => {
         stats.byMeal.Lunch.remainingBoxes +
         stats.byMeal.Dinner.remainingBoxes
     ).toBe(stats.remainingBoxes);
+  });
+
+  it("allocates ₹5/box default Kitchen Cost into Kitchen Finance and blocks negative Kitchen expenses", async () => {
+    expect(DEFAULT_ALLOCATION_SETTINGS.kitchenPerBox).toBe(5);
+    const split = calculatePaymentSplit({
+      amountPaid: 5000,
+      totalBoxes: 26,
+      productRate: 15,
+      deliveryRate: 25,
+      kitchenRate: 5,
+      profitRate: 100,
+      foodOpenPct: 70,
+      foodReservePct: 30,
+    });
+    expect(split.productAmount).toBe(390);
+    expect(split.deliveryAmount).toBe(650);
+    expect(split.kitchenAmount).toBe(130);
+    expect(split.profitAmount).toBe(2600);
+    expect(split.foodTotalAmount).toBe(1230);
+
+    await expect(
+      addExpense({
+        data: {
+          clients: [],
+          subscriptions: [],
+          mealLogs: [],
+          payments: [],
+          paymentEntries: [],
+          paymentAllocations: [],
+          expenses: [],
+          manualIncome: [],
+          unlockRequests: [],
+          dailyChecklists: [],
+          auditLogs: [],
+          enquiries: [],
+          skipRequests: [],
+          masterMenu: [],
+          foodItems: [],
+          openingBalances: { kitchen: 0 },
+          settings: DEFAULT_ALLOCATION_SETTINGS,
+          accountSummaries: {
+            product: { opening: 0, allocated: 0, expenses: 0, balance: 0, purchases: 0 },
+            delivery: { opening: 0, allocated: 0, expenses: 0, balance: 0, purchases: 0 },
+            kitchen: { opening: 0, allocated: 130, expenses: 30, balance: 100, purchases: 1 },
+            profit: { opening: 0, allocated: 0, manualIncome: 0, expenses: 0, balance: 0, purchases: 0 },
+            foodOpen: { opening: 0, allocated: 0, expenses: 0, balance: 0, purchases: 0 },
+            foodReserve: {
+              opening: 0,
+              allocated: 0,
+              unlockedTotal: 0,
+              reserveExpenses: 0,
+              unlockedAvailable: 0,
+              lockedBalance: 0,
+            },
+          },
+        },
+        account: "kitchen",
+        category: "Gas & Fuel",
+        party: "HP Gas",
+        itemName: "Cylinder",
+        quantity: 1,
+        unit: "Nos",
+        amount: 150,
+        expenseDate: "2026-12-31",
+        notes: "",
+        usesReserve: false,
+      })
+    ).rejects.toThrow("Insufficient balance. Cannot add this expense.");
+  });
+
+  it("tracks Finance Convert bills independently per payment entry and computes Breakfast/Lunch/Dinner breakdown", () => {
+    const entry1 = {
+      id: "pe-1",
+      payment_id: "pay-1",
+      txn_id: "TXN-1",
+      amount: 10000,
+      paid_on: "2026-12-30",
+      method: "UPI",
+      notes: "Conversion payment",
+      created_at: "2026-12-30T10:00:00Z",
+    };
+    const entry2 = {
+      id: "pe-2",
+      payment_id: "pay-1",
+      txn_id: "TXN-1",
+      amount: 5000,
+      paid_on: "2026-12-31",
+      method: "UPI",
+      notes: "Balance payment",
+      created_at: "2026-12-31T10:00:00Z",
+    };
+
+    // Initially unconverted
+    expect(isPaymentEntryConverted(entry1, [entry1, entry2], [])).toBe(false);
+    expect(isPaymentEntryConverted(entry2, [entry1, entry2], [])).toBe(false);
+
+    // After converting entry1 only, entry2 (new ₹5,000 bill) remains pending
+    const allocForEntry1 = [
+      {
+        id: "pa-1",
+        payment_id: "pay-1",
+        payment_entry_id: "pe-1",
+        txn_id: "TXN-1",
+        boxes: 78,
+        product_amount: 1560,
+        delivery_amount: 624,
+        kitchen_amount: 390,
+        profit_amount: 7426,
+        food_total_amount: 0,
+        food_open_amount: 0,
+        food_reserve_amount: 0,
+        allocation_date: "2026-12-30",
+        active: true,
+        created_at: "2026-12-30T10:05:00Z",
+      },
+    ];
+    expect(isPaymentEntryConverted(entry1, [entry1, entry2], allocForEntry1)).toBe(true);
+    expect(isPaymentEntryConverted(entry2, [entry1, entry2], allocForEntry1)).toBe(false);
+
+    // Legacy null payment_entry_id covers only cumulative paid total matching allocation sum
+    const legacyAlloc = [
+      {
+        ...allocForEntry1[0],
+        id: "pa-legacy",
+        payment_entry_id: null,
+      },
+    ];
+    expect(isPaymentEntryConverted(entry1, [entry1, entry2], legacyAlloc)).toBe(true);
+    expect(isPaymentEntryConverted(entry2, [entry1, entry2], legacyAlloc)).toBe(false);
+
+    // Breakfast / Lunch / Dinner bill breakdown allocates partial ₹5,000 cleanly across slots
+    const breakdown = computeMealSlotBillBreakdown({
+      sub: {
+        id: "sub-bld",
+        client_id: "c1",
+        type: "package",
+        goal: "Weight Loss",
+        meals: [
+          { meal: "Breakfast", time: "07:30 AM", boxes: 1 },
+          { meal: "Lunch", time: "12:30 PM", boxes: 1 },
+          { meal: "Dinner", time: "07:30 PM", boxes: 1 },
+        ],
+        schedule: "mon_to_sat",
+        start_date: "2026-12-30",
+        duration_days: 26,
+        base_end_date: "2027-01-29",
+        end_date: "2027-01-29",
+        status: "active",
+        converted_from: null,
+        target_macros: {},
+        scaled_menu: [
+          {
+            day: "Monday",
+            dayIndex: 1,
+            meal: "breakfast",
+            mealLabel: "Breakfast",
+            title: "BF",
+            ingredients: [],
+            baseCost: 60,
+            scaledCost: 60,
+            baseMacros: { protein: 30, carbs: 40, fiber: 8, fat: 8, calories: 350 },
+            scaledMacros: { protein: 30, carbs: 40, fiber: 8, fat: 8, calories: 350 },
+          },
+          {
+            day: "Monday",
+            dayIndex: 1,
+            meal: "lunch",
+            mealLabel: "Lunch",
+            title: "LN",
+            ingredients: [],
+            baseCost: 110,
+            scaledCost: 110,
+            baseMacros: { protein: 40, carbs: 50, fiber: 8, fat: 10, calories: 450 },
+            scaledMacros: { protein: 40, carbs: 50, fiber: 8, fat: 10, calories: 450 },
+          },
+          {
+            day: "Monday",
+            dayIndex: 1,
+            meal: "dinner",
+            mealLabel: "Dinner",
+            title: "DN",
+            ingredients: [],
+            baseCost: 80,
+            scaledCost: 80,
+            baseMacros: { protein: 35, carbs: 40, fiber: 8, fat: 9, calories: 400 },
+            scaledMacros: { protein: 35, carbs: 40, fiber: 8, fat: 9, calories: 400 },
+          },
+        ],
+        package_amount: 15000,
+        product_rate: 20,
+        delivery_rate: 8,
+        kitchen_rate: 5,
+        profit_rate: 100,
+        notes: "",
+        created_at: "2026-12-30T00:00:00Z",
+      },
+      amountPaid: 5000,
+      paymentTotalAmount: 15000,
+      productRate: 20,
+      deliveryRate: 8,
+      kitchenRate: 5,
+      profitRate: 100,
+    });
+
+    expect(breakdown.totalBoxes).toBe(78);
+    expect(breakdown.slots.map((s) => s.meal)).toEqual([
+      "Breakfast",
+      "Lunch",
+      "Dinner",
+    ]);
+    const paidSum =
+      breakdown.slots[0].paidShare +
+      breakdown.slots[1].paidShare +
+      breakdown.slots[2].paidShare;
+    expect(Math.round(paidSum * 100) / 100).toBe(5000);
+    // Lunch has highest food cost (₹110 vs ₹60 Breakfast, ₹80 Dinner) -> highest paidShare
+    expect(breakdown.slots[1].paidShare).toBeGreaterThan(breakdown.slots[2].paidShare);
+    expect(breakdown.slots[2].paidShare).toBeGreaterThan(breakdown.slots[0].paidShare);
+  });
+
+  it("handles meal-wise Totals, Paid Now & Balances (Breakfast ₹5k, Lunch ₹7k, Dinner ₹5k -> Paid ₹8k) and preserves Paid when Overall Total edits", () => {
+    const plan = {
+      Breakfast: { total: 5000, paid: 5000 },
+      Lunch: { total: 7000, paid: 3000 },
+      Dinner: { total: 5000, paid: 0 },
+    };
+    const sums = sumMealPaymentMap(["Breakfast", "Lunch", "Dinner"], plan);
+    expect(sums).toEqual({
+      totalAmount: 17000,
+      paidAmount: 8000,
+      balanceAmount: 9000,
+    });
+
+    // Manually changing Overall Total to 15000 distributes slot totals cleanly without erasing Paid
+    const adjustedTotals = distributeTotalAcrossMeals(
+      ["Breakfast", "Lunch", "Dinner"],
+      15000,
+      { Breakfast: 5000, Lunch: 7000, Dinner: 5000 }
+    );
+    expect(
+      Math.round(
+        ((adjustedTotals.Breakfast || 0) +
+          (adjustedTotals.Lunch || 0) +
+          (adjustedTotals.Dinner || 0)) *
+          100
+      ) / 100
+    ).toBe(15000);
+
+    // Overall Paid distribution covers dues cleanly
+    const overallPaidDist = distributePaidAcrossMeals(
+      ["Breakfast", "Lunch", "Dinner"],
+      8000,
+      { Breakfast: 5000, Lunch: 4000, Dinner: 5000 }
+    );
+    expect(
+      Math.round(
+        ((overallPaidDist.Breakfast || 0) +
+          (overallPaidDist.Lunch || 0) +
+          (overallPaidDist.Dinner || 0)) *
+          100
+      ) / 100
+    ).toBe(8000);
+
+    // MealPay tag encodes cleanly into payment_entries.notes and strips via parsePaymentEntryNotes
+    const taggedNotes = encodeMealPayTag(
+      { Breakfast: 5000, Lunch: 3000, Dinner: 0 },
+      "Conversion payment"
+    );
+    expect(parsePaymentEntryNotes(taggedNotes, "Breakfast").cleanNotes).toBe(
+      "Conversion payment"
+    );
+    expect(extractMealPayFromNotes(taggedNotes).mealPaid).toEqual({
+      Breakfast: 5000,
+      Lunch: 3000,
+    });
+
+    // computeMealSlotBillBreakdown respects stored mealPaymentPlan & entry [MealPay] tag
+    const billBreakdown = computeMealSlotBillBreakdown({
+      sub: {
+        id: "sub-mealpay",
+        client_id: "c1",
+        type: "package",
+        goal: "Weight Loss",
+        meals: [
+          { meal: "Breakfast", time: "07:30 AM", boxes: 1 },
+          { meal: "Lunch", time: "12:30 PM", boxes: 1 },
+          { meal: "Dinner", time: "07:30 PM", boxes: 1 },
+        ],
+        schedule: "mon_to_sat",
+        start_date: "2026-12-30",
+        duration_days: 26,
+        base_end_date: "2027-01-29",
+        end_date: "2027-01-29",
+        status: "active",
+        converted_from: null,
+        target_macros: { mealPaymentPlan: plan },
+        scaled_menu: [],
+        package_amount: 17000,
+        product_rate: 20,
+        delivery_rate: 8,
+        kitchen_rate: 5,
+        profit_rate: 100,
+        notes: "",
+        created_at: "2026-12-30T00:00:00Z",
+      },
+      amountPaid: 8000,
+      paymentTotalAmount: 17000,
+      productRate: 20,
+      deliveryRate: 8,
+      kitchenRate: 5,
+      profitRate: 100,
+      entryNotes: taggedNotes,
+    });
+
+    expect(billBreakdown.slots.map((s) => [s.meal, s.slotPlanAmount, s.paidShare])).toEqual([
+      ["Breakfast", 5000, 5000],
+      ["Lunch", 7000, 3000],
+      ["Dinner", 5000, 0],
+    ]);
+
+    // Default slot calculator sums accurately to total
+    const calcDefaults = calculateSlotPlanDefaults({
+      scaledMenu: [],
+      meals: [
+        { meal: "Breakfast", time: "07:30 AM", boxes: 1 },
+        { meal: "Lunch", time: "12:30 PM", boxes: 2 },
+      ],
+      durationDays: 10,
+      schedule: "mon_to_sat",
+      productRate: 20,
+      deliveryRate: 8,
+      kitchenRate: 5,
+      profitRate: 100,
+    });
+    expect(calcDefaults.Breakfast).toBe(1330);
+    expect(calcDefaults.Lunch).toBe(2660);
+  });
+
+  it("handles 24h auto-approve detection and exact skip status badges (Pending Confirmation, Confirmed, Auto-Approved, Reverted / Cancelled)", () => {
+    const nowMs = Date.parse("2026-12-31T18:00:00Z");
+    const under24h = "2026-12-30T19:00:00Z"; // 23h ago
+    const over24h = "2026-12-30T17:30:00Z"; // 24.5h ago
+
+    expect(
+      isSkipAutoApproveDue(
+        { initiated_by: "admin", status: "pending_client", created_at: under24h },
+        nowMs
+      )
+    ).toBe(false);
+    expect(
+      isSkipAutoApproveDue(
+        { initiated_by: "admin", status: "pending_client", created_at: over24h },
+        nowMs
+      )
+    ).toBe(true);
+
+    expect(
+      getSkipDisplayStatus(
+        { initiated_by: "admin", status: "pending_client", created_at: under24h, admin_note: "" },
+        nowMs
+      ).label
+    ).toBe("Pending Confirmation");
+
+    expect(
+      getSkipDisplayStatus(
+        { initiated_by: "admin", status: "pending_client", created_at: over24h, admin_note: "" },
+        nowMs
+      ).label
+    ).toBe("Auto-Approved");
+
+    expect(
+      getSkipDisplayStatus(
+        { initiated_by: "admin", status: "auto_approved", created_at: over24h, admin_note: "Auto-Approved after 24h" },
+        nowMs
+      ).label
+    ).toBe("Auto-Approved");
+
+    expect(
+      getSkipDisplayStatus(
+        { initiated_by: "admin", status: "confirmed", created_at: under24h, admin_note: "" },
+        nowMs
+      ).label
+    ).toBe("Confirmed");
+
+    expect(
+      getSkipDisplayStatus(
+        { initiated_by: "admin", status: "reverted", created_at: under24h, admin_note: "Reverted by Admin" },
+        nowMs
+      ).label
+    ).toBe("Reverted / Cancelled");
   });
 });

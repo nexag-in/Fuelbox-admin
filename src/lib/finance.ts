@@ -1,4 +1,13 @@
-export type FinAccount = "food" | "product" | "delivery" | "profit";
+export type FinAccount = "food" | "kitchen" | "product" | "delivery" | "profit";
+
+export const KITCHEN_CATEGORIES = [
+  "Gas & Fuel",
+  "Electricity & Water",
+  "Utensils & Equipment",
+  "Cleaning & Hygiene",
+  "Kitchen Maintenance",
+  "Other Kitchen",
+] as const;
 
 export const PROFIT_CATEGORIES = [
   "Food Material",
@@ -61,6 +70,7 @@ export const PAYMENT_METHODS = [
 export interface AllocationSettings {
   productPerBox: number;
   deliveryPerBox: number;
+  kitchenPerBox: number;
   profitPerBox1Meal: number;
   profitPerBox2Meals: number;
   profitPerBox3Meals: number;
@@ -72,6 +82,7 @@ export interface AllocationSettings {
 export const DEFAULT_ALLOCATION_SETTINGS: AllocationSettings = {
   productPerBox: 20,
   deliveryPerBox: 8,
+  kitchenPerBox: 5,
   profitPerBox1Meal: 100,
   profitPerBox2Meals: 100,
   profitPerBox3Meals: 100,
@@ -91,17 +102,20 @@ export interface PaymentSplitInput {
   totalBoxes: number;
   productRate: number;
   deliveryRate: number;
+  kitchenRate?: number;
   profitRate: number;
   foodOpenPct: number; // e.g. 70
   foodReservePct: number; // e.g. 30
   priorProductAllocated?: number;
   priorDeliveryAllocated?: number;
+  priorKitchenAllocated?: number;
   priorProfitAllocated?: number;
 }
 
 export interface PaymentSplitResult {
   productAmount: number;
   deliveryAmount: number;
+  kitchenAmount: number;
   profitAmount: number;
   foodTotalAmount: number;
   foodOpenAmount: number;
@@ -112,6 +126,7 @@ export interface PaymentSplitResult {
 export interface CustomAllocationOverride {
   productAmount: number;
   deliveryAmount: number;
+  kitchenAmount?: number;
   profitAmount: number;
   foodOpenAmount: number;
   foodReserveAmount: number;
@@ -124,6 +139,9 @@ export function resolvePaymentSplit(
   if (!override) return autoSplit;
   const productAmount = round2(Math.max(0, override.productAmount));
   const deliveryAmount = round2(Math.max(0, override.deliveryAmount));
+  const kitchenAmount = round2(
+    Math.max(0, override.kitchenAmount ?? autoSplit.kitchenAmount)
+  );
   const profitAmount = round2(Math.max(0, override.profitAmount));
   const foodOpenAmount = round2(Math.max(0, override.foodOpenAmount));
   const foodReserveAmount = round2(Math.max(0, override.foodReserveAmount));
@@ -131,6 +149,7 @@ export function resolvePaymentSplit(
   return {
     productAmount,
     deliveryAmount,
+    kitchenAmount,
     profitAmount,
     foodTotalAmount,
     foodOpenAmount,
@@ -143,8 +162,9 @@ export function resolvePaymentSplit(
  * Waterfall + 70/30 Food Split Engine:
  * 1. Product Cost (₹20 × boxes) -> Product Dashboard
  * 2. Delivery Cost (₹8 × boxes) -> Delivery Dashboard
- * 3. Profit (₹100/80/70 × boxes) -> Profit Dashboard
- * 4. Remaining Food Material Cost -> split 70% Open Budget / 30% Locked Reserve (editable ratio).
+ * 3. Kitchen Cost (₹5 × boxes) -> Kitchen Finance Ledger
+ * 4. Profit (₹100/80/70 × boxes) -> Profit Dashboard
+ * 5. Remaining Food Material Cost -> split 70% Open Budget / 30% Locked Reserve (editable ratio).
  */
 export function calculatePaymentSplit(input: PaymentSplitInput): PaymentSplitResult {
   let rem = Math.max(0, input.amountPaid);
@@ -157,6 +177,10 @@ export function calculatePaymentSplit(input: PaymentSplitInput): PaymentSplitRes
     0,
     input.totalBoxes * input.deliveryRate - (input.priorDeliveryAllocated ?? 0)
   );
+  const kitchenCap = Math.max(
+    0,
+    input.totalBoxes * (input.kitchenRate ?? 0) - (input.priorKitchenAllocated ?? 0)
+  );
   const profitCap = Math.max(
     0,
     input.totalBoxes * input.profitRate - (input.priorProfitAllocated ?? 0)
@@ -167,6 +191,9 @@ export function calculatePaymentSplit(input: PaymentSplitInput): PaymentSplitRes
 
   const deliveryAmount = round2(Math.min(rem, deliveryCap));
   rem = round2(rem - deliveryAmount);
+
+  const kitchenAmount = round2(Math.min(rem, kitchenCap));
+  rem = round2(rem - kitchenAmount);
 
   const profitAmount = round2(Math.min(rem, profitCap));
   rem = round2(rem - profitAmount);
@@ -179,11 +206,13 @@ export function calculatePaymentSplit(input: PaymentSplitInput): PaymentSplitRes
   const insufficientForFixedCosts =
     productAmount < productCap ||
     deliveryAmount < deliveryCap ||
+    kitchenAmount < kitchenCap ||
     profitAmount < profitCap;
 
   return {
     productAmount,
     deliveryAmount,
+    kitchenAmount,
     profitAmount,
     foodTotalAmount,
     foodOpenAmount,

@@ -125,13 +125,17 @@ function KitchenPrepView({ data }: { data: TfbData }) {
           const fallback = getMasterMeal(dayName, m.mealType);
 
           const dishes = scaled
-            ? scaled.ingredients.map((i: ScaledIngredient) => ({
-                name: i.name,
-                qty: i.scaledQty * boxCount,
+            ? getDisplayIngredients(scaled.ingredients).map((i) => ({
+                name: i.note
+                  ? `${i.kitchenName || i.name} (${i.note})`
+                  : i.kitchenName || i.name,
+                qty: i.qty * boxCount,
                 unit: i.unit,
               }))
-            : fallback.ingredients.map((i) => ({
-                name: i.name,
+            : getDisplayIngredients(fallback.ingredients).map((i) => ({
+                name: i.note
+                  ? `${i.kitchenName || i.name} (${i.note})`
+                  : i.kitchenName || i.name,
                 qty: i.qty * boxCount,
                 unit: i.unit,
               }));

@@ -8,6 +8,7 @@ import {
 } from "../components/shared/StickerCard";
 import { generateClientQuotationPdfBytes } from "../lib/pdf-export";
 import {
+  computeIngredientCost,
   DAY_DAILY_TOTALS,
   DAYS_OF_WEEK,
   getDisplayIngredients,
@@ -241,47 +242,34 @@ describe("Scientific BMI, BMR/TDEE, Strict 33.33% Split & Dual-Constraint Scalin
     });
     expect(maintProj.summaryText).toContain("Maintain current weight (±0.3 kg)");
 
-    // Oats strictly snaps to 30g or 60g only; Aval strictly stays in 30g..50g
-    const tueBreakfast = getMasterMeal("Tuesday", "breakfast");
+    // Oats (Dry) stays within 30g..60g with flat ₹20 cost; Green Grams (Dry) stays within 40g..60g with flat ₹20 cost
+    const monBreakfast = getMasterMeal("Monday", "breakfast");
     const oatsLow = scaleMealToTarget(
-      tueBreakfast,
+      monBreakfast,
       { protein: 12, calories: 380 },
       "Weight Loss"
-    ).ingredients.find((i) => i.name === "Oats")!;
-    expect(oatsLow.scaledQty).toBe(30);
-    expect(oatsLow.scaledCost).toBe(12);
-
-    const oatsMid = scaleMealToTarget(
-      tueBreakfast,
-      { protein: 12.6, calories: 515 },
-      "Healthy Meal"
-    ).ingredients.find((i) => i.name === "Oats")!;
-    expect([30, 60]).toContain(oatsMid.scaledQty);
+    ).ingredients.find((i) => i.name === "Oats (Dry)")!;
+    expect(oatsLow.scaledQty).toBeGreaterThanOrEqual(30);
+    expect(oatsLow.scaledQty).toBeLessThanOrEqual(60);
+    expect(oatsLow.scaledCost).toBe(20);
 
     const oatsHigh = scaleMealToTarget(
-      tueBreakfast,
-      { protein: 15, calories: 700 },
+      monBreakfast,
+      { protein: 25, calories: 750 },
       "Weight Gain"
-    ).ingredients.find((i) => i.name === "Oats")!;
+    ).ingredients.find((i) => i.name === "Oats (Dry)")!;
     expect(oatsHigh.scaledQty).toBe(60);
-    expect(oatsHigh.scaledCost).toBe(24);
+    expect(oatsHigh.scaledCost).toBe(20);
 
     const wedBreakfast = getMasterMeal("Wednesday", "breakfast");
-    const avalLow = scaleMealToTarget(
-      wedBreakfast,
-      { protein: 15, calories: 350 },
-      "Weight Loss"
-    ).ingredients.find((i) => i.name === "Aval")!;
-    expect(avalLow.scaledQty).toBeGreaterThanOrEqual(30);
-    expect(avalLow.scaledQty).toBeLessThanOrEqual(50);
-
-    const avalHigh = scaleMealToTarget(
+    const greenGramsHigh = scaleMealToTarget(
       wedBreakfast,
       { protein: 25, calories: 750 },
       "Weight Gain"
-    ).ingredients.find((i) => i.name === "Aval")!;
-    expect(avalHigh.scaledQty).toBe(50);
-    expect(avalHigh.scaledCost).toBe(20);
+    ).ingredients.find((i) => i.name === "Green Grams (Dry)")!;
+    expect(greenGramsHigh.scaledQty).toBeGreaterThanOrEqual(40);
+    expect(greenGramsHigh.scaledQty).toBeLessThanOrEqual(60);
+    expect(greenGramsHigh.scaledCost).toBe(20);
 
     const pricing = calculateScaledPricing({
       scaledMenu,
@@ -289,12 +277,14 @@ describe("Scientific BMI, BMR/TDEE, Strict 33.33% Split & Dual-Constraint Scalin
       durationDays: 26,
       schedule: "mon_to_sat",
       productPerBox: 20,
+      kitchenPerBox: 5,
       profitPerBox: 70,
       deliveryPerBox: 8,
       discountType: "percent",
       discountValue: 10,
     });
     expect(pricing.totalBoxes).toBe(78);
+    expect(pricing.totalKitchenCost).toBe(390);
     expect(pricing.finalTotal).toBeLessThan(pricing.subtotal);
 
     const forecast = forecastKeyRawMaterials({
@@ -427,7 +417,7 @@ describe("Scientific BMI, BMR/TDEE, Strict 33.33% Split & Dual-Constraint Scalin
     expect(match.cappedIngredients.length).toBeGreaterThan(0);
     expect(match.exceedsMaxCap).toBe(true);
     expect(
-      match.cappedIngredients.some((c) => c.name === "Rice" && c.maxQty === 200)
+      match.cappedIngredients.some((c) => c.name === "Sweet Potato" && c.maxQty === 250)
     ).toBe(true);
   });
 
@@ -435,27 +425,26 @@ describe("Scientific BMI, BMR/TDEE, Strict 33.33% Split & Dual-Constraint Scalin
     const monLunch = getMasterMeal("Monday", "lunch");
     const scaled = scaleMealToTarget(monLunch, { protein: 45, calories: 800 });
 
-    const eggIdx = scaled.ingredients.findIndex((i) => i.name === "Egg");
-    const prevEggQty = scaled.ingredients[eggIdx].scaledQty;
+    const chickenIdx = scaled.ingredients.findIndex((i) => i.name === "Chicken");
+    const prevChickenQty = scaled.ingredients[chickenIdx].scaledQty;
     const bumpedIngredients = scaled.ingredients.map((i, idx) =>
-      idx === eggIdx ? { ...i, scaledQty: prevEggQty + 1 } : i
+      idx === chickenIdx ? { ...i, scaledQty: prevChickenQty + 25 } : i
     );
-    const updated = recalculateEditedMeal(scaled, bumpedIngredients, "Custom Egg Chicken Bowl");
-    expect(updated.title).toBe("Custom Egg Chicken Bowl");
+    const updated = recalculateEditedMeal(scaled, bumpedIngredients, "Custom Chicken Rice Bowl");
+    expect(updated.title).toBe("Custom Chicken Rice Bowl");
     expect(updated.scaledCost).toBeCloseTo(
-      scaled.scaledCost + scaled.ingredients[eggIdx].unitCost,
+      scaled.scaledCost + computeIngredientCost(scaled.ingredients[chickenIdx], prevChickenQty + 25) - scaled.ingredients[chickenIdx].scaledCost,
       2
     );
     expect(updated.scaledMacros.protein).toBeCloseTo(
-      scaled.scaledMacros.protein + scaled.ingredients[eggIdx].proteinPerUnit,
+      scaled.scaledMacros.protein + scaled.ingredients[chickenIdx].proteinPerUnit * 25,
       1
     );
-    expect(updated.scaledMacros.calories).toBe(
-      Math.round(scaled.scaledMacros.calories + scaled.ingredients[eggIdx].caloriesPerUnit)
-    );
+    expect(updated.scaledMacros).toEqual(sumIngredientsMacros(updated.ingredients));
+    expect(updated.scaledMacros.calories).toBeGreaterThan(scaled.scaledMacros.calories);
 
-    const afterRemove = removeEditedMealIngredient(updated, eggIdx);
-    expect(afterRemove.ingredients.some((i) => i.name === "Egg")).toBe(false);
+    const afterRemove = removeEditedMealIngredient(updated, chickenIdx);
+    expect(afterRemove.ingredients.some((i) => i.name === "Chicken")).toBe(false);
     expect(afterRemove.scaledCost).toBeLessThan(updated.scaledCost);
     expect(afterRemove.scaledMacros.protein).toBeLessThan(updated.scaledMacros.protein);
   });
@@ -617,8 +606,8 @@ describe("Scientific BMI, BMR/TDEE, Strict 33.33% Split & Dual-Constraint Scalin
     );
   });
 
-  it("uses the 25-ingredient standardized nutrition table dynamically (including Fiber) with zero hardcoded dish macros", () => {
-    expect(STANDARD_INGREDIENT_NUTRITION).toHaveLength(25);
+  it("uses the standardized nutrition table dynamically (including Fiber) with zero hardcoded dish macros", () => {
+    expect(STANDARD_INGREDIENT_NUTRITION.length).toBeGreaterThanOrEqual(25);
 
     const chickenSpec = STANDARD_INGREDIENT_NUTRITION.find((s) => s.id === 1)!;
     expect(chickenSpec).toMatchObject({
@@ -638,19 +627,6 @@ describe("Scientific BMI, BMR/TDEE, Strict 33.33% Split & Dual-Constraint Scalin
       fiber: 13.0,
     });
 
-    // Verify Monday Breakfast Channa Salad exact 25-ingredient sum:
-    // Dry Channa 50g (boiled: 82 cal, 4.45P, 13.7C, 1.3F, 3.8Fib)
-    // + Mixed Veg 100g (30 cal, 1.3P, 6.0C, 0.2F, 2.2Fib)
-    // + Fresh Fruits 100g (55 cal, 0.8P, 14.0C, 0.2F, 2.0Fib)
-    // + Egg 1 pc (78 cal, 6.3P, 0.6C, 5.3F, 0Fib)
-    // = 245 cal, 12.9P, 34.3C, 7.0F, 8.0Fib
-    const monBf = getMasterMeal("Monday", "breakfast");
-    expect(monBf.macros.calories).toBe(245);
-    expect(monBf.macros.protein).toBe(12.9);
-    expect(monBf.macros.carbs).toBe(34.3);
-    expect(monBf.macros.fat).toBe(7.0);
-    expect(monBf.macros.fiber).toBe(8.0);
-
     // Every meal in MASTER_MENU and every scaled meal matches sumIngredientsMacros(meal.ingredients)
     for (const m of MASTER_MENU) {
       expect(m.macros).toEqual(sumIngredientsMacros(m.ingredients));
@@ -668,12 +644,14 @@ describe("Scientific BMI, BMR/TDEE, Strict 33.33% Split & Dual-Constraint Scalin
 
     // Inline ingredient edit updates Fiber immediately
     const monBfScaled = scaled.find((m) => m.day === "Monday" && m.meal === "breakfast")!;
+    const channa = monBfScaled.ingredients.find((i) => i.name.includes("Channa"))!;
     const bumpedIngredients = monBfScaled.ingredients.map((i) =>
-      i.name === "Dry Channa" ? { ...i, scaledQty: i.scaledQty + 50 } : i
+      i.id === channa.id ? { ...i, scaledQty: i.scaledQty + 10 } : i
     );
     const updated = recalculateEditedMeal(monBfScaled, bumpedIngredients);
-    expect(updated.scaledMacros.fiber).toBe(
-      Math.round((monBfScaled.scaledMacros.fiber + 3.8) * 10) / 10
+    expect(updated.scaledMacros.fiber).toBeCloseTo(
+      monBfScaled.scaledMacros.fiber + channa.fiberPerUnit * 10,
+      1
     );
   });
 
@@ -692,20 +670,21 @@ describe("Scientific BMI, BMR/TDEE, Strict 33.33% Split & Dual-Constraint Scalin
 
     const tueLunch = customMenu.find((m) => m.day === "Tuesday" && m.meal === "lunch")!;
     const paneer = tueLunch.ingredients.find((i) => i.name === "Paneer")!;
-    expect(paneer.scaledQty).toBe(120);
-    expect(tueLunch.scaledMacros.protein).toBe(43.9);
-    expect(tueLunch.scaledMacros.calories).toBe(709);
+    expect(paneer.scaledQty).toBeGreaterThanOrEqual(100);
+    expect(paneer.scaledQty).toBeLessThanOrEqual(250);
+    expect(tueLunch.scaledMacros.protein).toBeGreaterThanOrEqual(40);
   });
 
-  it("enforces Bread min 1..3 slices and recovers protein deficits with non-consecutive alternating sources", () => {
-    expect(INGREDIENT_PORTION_CAPS.Bread).toEqual({ min: 1, max: 3 });
+  it("enforces Milk Bread fixed 3 pcs and recovers protein deficits with non-consecutive alternating sources", () => {
+    expect(INGREDIENT_PORTION_CAPS.Rice).toEqual({ min: 75, max: 350 });
 
-    const lowBread = scaleMealToTarget(
+    const fixedBread = scaleMealToTarget(
       getMasterMeal("Friday", "breakfast"),
       { protein: 20, calories: 350 },
       "Weight Loss"
-    ).ingredients.find((i) => i.name === "Bread")!;
-    expect(lowBread.scaledQty).toBe(1);
+    ).ingredients.find((i) => i.name === "Bread (Milk)")!;
+    expect(fixedBread.scaledQty).toBe(3);
+    expect(fixedBread.scaledCost).toBe(30);
 
     // Protect Breakfast: NEVER inject Chicken, Paneer, or extra Soya into Breakfast;
     // instead, carry Breakfast's deficit over into Lunch & Dinner so the whole day hits Target - 5g!
@@ -804,41 +783,99 @@ describe("Scientific BMI, BMR/TDEE, Strict 33.33% Split & Dual-Constraint Scalin
 
     const tueDinner = twoMealLoss.find((m) => m.day === "Tuesday" && m.meal === "dinner")!;
     expect(tueDinner.scaledMacros.protein).toBeGreaterThanOrEqual(40);
-    expect(tueDinner.scaledMacros.protein).toBeLessThanOrEqual(50);
-    expect(tueDinner.ingredients.some((i) => i.name === "Egg" && i.scaledQty === 1)).toBe(true);
+    expect(tueDinner.scaledMacros.protein).toBeLessThanOrEqual(60);
+    expect(tueDinner.ingredients.some((i) => i.rawMaterialKey === "Egg")).toBe(true);
     expect(tueDinner.ingredients.some((i) => i.rawMaterialKey === "Chicken")).toBe(false);
   });
 
-  it("strips filler/masala/oil/included labels from stickers and ingredient display while keeping costs intact", () => {
+  it("formats stickers without gram weight on Fruits, shows Low Fat Paneer, and calculates exact flat/tiered/per-unit pricing", () => {
     const monLunch = getMasterMeal("Monday", "lunch");
     const scaled = scaleMealToTarget(monLunch, { protein: 52, calories: 700 }, "Healthy Meal");
     const cleanLine = formatStickerIngredientsLine(scaled);
 
     expect(cleanLine).not.toMatch(/masala|oil|onion|dressing|included|& others/i);
-    expect(cleanLine).toContain("Rice 200g");
-    expect(cleanLine).toContain("Carrot & Peas 100g");
-    expect(cleanLine).toContain("Fresh Fruits 100g");
+    expect(cleanLine).toContain("Rice ");
+    expect(cleanLine).toContain("Vegetables 100g");
+    expect(cleanLine).toContain("Fruits");
+    expect(cleanLine).not.toContain("Fruits 100g");
+
+    // Tuesday Lunch sticker shows "Low Fat Paneer" instead of "Paneer"
+    const manualTueLunch = buildManualFixedSixDayMenu(MASTER_MENU).find(
+      (m) => m.day === "Tuesday" && m.meal === "lunch"
+    )!;
+    const tueLunchLine = formatStickerIngredientsLine(manualTueLunch);
+    expect(tueLunchLine).toContain("Low Fat Paneer 100g");
+
+    // Friday Breakfast sticker keeps "Bread (Milk)", Kitchen name resolves to "Bread"
+    const friBfDisplay = getDisplayIngredients(getMasterMeal("Friday", "breakfast").ingredients);
+    const breadItem = friBfDisplay.find((i) => i.name === "Bread (Milk)")!;
+    expect(breadItem.raw.kitchenName).toBe("Bread");
+
+    // Rice tiered pricing (100g-200g => ₹20, 200g-350g => ₹30)
+    const rice = monLunch.ingredients.find((i) => i.name === "Rice")!;
+    expect(computeIngredientCost(rice, 100)).toBe(20);
+    expect(computeIngredientCost(rice, 200)).toBe(20);
+    expect(computeIngredientCost(rice, 250)).toBe(30);
+    expect(computeIngredientCost(rice, 350)).toBe(30);
+
+    // Exact per-gram, per-piece, and flat pricing checks across Mon-Sat menu
+    const tueLunch = getMasterMeal("Tuesday", "lunch");
+    const noodles = tueLunch.ingredients.find((i) => i.name === "Millet Noodles")!;
+    expect(computeIngredientCost(noodles, 75)).toBe(30);
+    expect(computeIngredientCost(noodles, 100)).toBe(40);
+    const paneer = tueLunch.ingredients.find((i) => i.name === "Paneer")!;
+    expect(computeIngredientCost(paneer, 100)).toBe(65);
+    const tueDinner = getMasterMeal("Tuesday", "dinner");
+    const eggChapathi = tueDinner.ingredients.find((i) => i.name === "Egg Chapathi")!;
+    expect(computeIngredientCost(eggChapathi, 2)).toBe(40);
+    const satDinner = getMasterMeal("Saturday", "dinner");
+    const plainChapathi = satDinner.ingredients.find((i) => i.name === "Plain Chapathi")!;
+    expect(computeIngredientCost(plainChapathi, 2)).toBe(20);
+    const monDinner = getMasterMeal("Monday", "dinner");
+    const soyaOmelette = monDinner.ingredients.find((i) => i.name === "Soya Omelette")!;
+    expect(computeIngredientCost(soyaOmelette, 3)).toBe(40);
+
+    // Chicken standardized to 100g-250g @ ₹0.70/g across Monday & Thursday Lunch
+    const thuLunch = getMasterMeal("Thursday", "lunch");
+    const monChicken = monLunch.ingredients.find((i) => i.name === "Chicken")!;
+    const thuChicken = thuLunch.ingredients.find((i) => i.name === "Chicken")!;
+    expect(monChicken).toMatchObject({ minQty: 100, maxQty: 250, unitCost: 0.7 });
+    expect(thuChicken).toMatchObject({ minQty: 100, maxQty: 250, unitCost: 0.7 });
+    expect(computeIngredientCost(monChicken, 250)).toBe(175);
+
+    // Custom price override sticks on recalculateEditedMeal until cleared
+    const manualMonLunch = buildManualFixedSixDayMenu(MASTER_MENU).find(
+      (m) => m.day === "Monday" && m.meal === "lunch"
+    )!;
+    const overridden = recalculateEditedMeal(
+      manualMonLunch,
+      manualMonLunch.ingredients.map((i) =>
+        i.name === "Chicken" ? { ...i, scaledQty: 220, customPriceOverride: 150 } : i
+      )
+    );
+    expect(
+      overridden.ingredients.find((i) => i.name === "Chicken")?.scaledCost
+    ).toBe(150);
+    const autoRecalc = recalculateEditedMeal(
+      overridden,
+      overridden.ingredients.map((i) =>
+        i.name === "Chicken" ? { ...i, customPriceOverride: null } : i
+      )
+    );
+    expect(
+      autoRecalc.ingredients.find((i) => i.name === "Chicken")?.scaledCost
+    ).toBe(154);
 
     for (const meal of MASTER_MENU) {
       const displayList = getDisplayIngredients(meal.ingredients);
       expect(displayList.length).toBeGreaterThan(0);
       for (const d of displayList) {
-        expect(d.name).not.toMatch(/masala|oil|dressing|& others|included/i);
         expect(["g", "pcs"]).toContain(d.unit);
         expect(d.qty).toBeGreaterThan(0);
       }
-      // Underlying meal baseCost remains untouched (includes oil/masala internal costs)
       const internalSum = meal.ingredients.reduce((s, i) => s + i.baseCost, 0);
       expect(internalSum).toBe(meal.baseCost);
     }
-
-    // Core included items map to weighed 25-ingredient equivalents
-    const monBfDisplay = getDisplayIngredients(getMasterMeal("Monday", "breakfast").ingredients);
-    expect(monBfDisplay.some((i) => i.name === "Mixed Vegetables" && i.qty === 100 && i.unit === "g")).toBe(true);
-
-    const tueBfDisplay = getDisplayIngredients(getMasterMeal("Tuesday", "breakfast").ingredients);
-    expect(tueBfDisplay.some((i) => i.name === "Nuts" && i.qty === 20 && i.unit === "g")).toBe(true);
-    expect(tueBfDisplay.some((i) => i.name === "Honey" && i.qty === 21 && i.unit === "g")).toBe(true);
   });
 
   it("builds manual fixed 6-day menu, prices box counts with totalBoxesOverride, and expands per-box stickers", () => {

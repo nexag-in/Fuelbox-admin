@@ -7,6 +7,7 @@ import {
   DELIVERY_CATEGORIES,
   FOOD_CATEGORIES,
   isProfitLinkedExpenseFor,
+  KITCHEN_CATEGORIES,
   PRODUCT_CATEGORIES,
   PROFIT_CATEGORIES,
   rupee,
@@ -39,11 +40,13 @@ export function AccountExpensePanel({
   const categories =
     account === "food"
       ? FOOD_CATEGORIES
-      : account === "product"
-        ? PRODUCT_CATEGORIES
-        : account === "delivery"
-          ? DELIVERY_CATEGORIES
-          : PROFIT_CATEGORIES;
+      : account === "kitchen"
+        ? KITCHEN_CATEGORIES
+        : account === "product"
+          ? PRODUCT_CATEGORIES
+          : account === "delivery"
+            ? DELIVERY_CATEGORIES
+            : PROFIT_CATEGORIES;
 
   const [category, setCategory] = useState<string>(categories[0]);
   const [materialSubCategory, setMaterialSubCategory] = useState<string>(
@@ -134,6 +137,11 @@ export function AccountExpensePanel({
 
     if (account === "product") {
       if (numAmt > Math.max(0, data.accountSummaries.product.balance) + 0.01) {
+        toast.error("Insufficient balance. Cannot add this expense.");
+        return;
+      }
+    } else if (account === "kitchen") {
+      if (numAmt > Math.max(0, data.accountSummaries.kitchen.balance) + 0.01) {
         toast.error("Insufficient balance. Cannot add this expense.");
         return;
       }
@@ -230,6 +238,38 @@ export function AccountExpensePanel({
 
   return (
     <div className="space-y-5">
+      {account === "kitchen" && (
+        <div className="grid gap-3 sm:grid-cols-3">
+          <Card className="p-4 shadow-card">
+            <div className="text-xs font-semibold text-muted-foreground">
+              Total Allocated (Opening + Received)
+            </div>
+            <div className="mt-1 text-2xl font-bold text-foreground">
+              {rupee(
+                Number(data.openingBalances.kitchen ?? 0) +
+                  data.accountSummaries.kitchen.allocated
+              )}
+            </div>
+          </Card>
+          <Card className="p-4 shadow-card">
+            <div className="text-xs font-semibold text-muted-foreground">
+              Total Spent (Kitchen Expenses)
+            </div>
+            <div className="mt-1 text-2xl font-bold text-destructive">
+              {rupee(data.accountSummaries.kitchen.expenses)}
+            </div>
+          </Card>
+          <Card className="border-primary/25 bg-accent/50 p-4 shadow-card">
+            <div className="text-xs font-semibold text-muted-foreground">
+              Remaining Available Balance
+            </div>
+            <div className="mt-1 text-2xl font-bold text-primary">
+              {rupee(data.accountSummaries.kitchen.balance)}
+            </div>
+          </Card>
+        </div>
+      )}
+
       {account === "food" && (
         <Card
           className={`p-4 shadow-card ${
@@ -623,11 +663,13 @@ export function AccountExpensePanel({
           categories={
             editingExpense.account === "food"
               ? FOOD_CATEGORIES
-              : editingExpense.account === "product"
-                ? PRODUCT_CATEGORIES
-                : editingExpense.account === "delivery"
-                  ? DELIVERY_CATEGORIES
-                  : PROFIT_CATEGORIES
+              : editingExpense.account === "kitchen"
+                ? KITCHEN_CATEGORIES
+                : editingExpense.account === "product"
+                  ? PRODUCT_CATEGORIES
+                  : editingExpense.account === "delivery"
+                    ? DELIVERY_CATEGORIES
+                    : PROFIT_CATEGORIES
           }
           onClose={() => setEditingExpense(null)}
         />

@@ -1,4 +1,5 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
@@ -31,6 +32,7 @@ import {
   DELIVERY_CATEGORIES,
   FOOD_CATEGORIES,
   isProfitLinkedExpenseFor,
+  KITCHEN_CATEGORIES,
   PRODUCT_CATEGORIES,
   PROFIT_CATEGORIES,
   rupee,
@@ -55,6 +57,7 @@ const ACCOUNT_LABEL: Record<FinAccount, string> = {
   product: "Product Material",
   profit: "Profit",
   food: "Food Material",
+  kitchen: "Kitchen",
   delivery: "Delivery",
 };
 
@@ -73,6 +76,7 @@ function inBounds(
 function allocAmount(a: PaymentAllocationRecord, account: FinAccount): number {
   if (account === "product") return Number(a.product_amount ?? 0);
   if (account === "profit") return Number(a.profit_amount ?? 0);
+  if (account === "kitchen") return Number(a.kitchen_amount ?? 0);
   if (account === "delivery") return Number(a.delivery_amount ?? 0);
   return Number(a.food_total_amount ?? 0);
 }
@@ -340,7 +344,26 @@ export function SalesAccountPage({
   title?: string;
 }) {
   const qc = useQueryClient();
-  const [tab, setTab] = useState<AccountTab>("dash");
+  const [searchParams] = useSearchParams();
+  const requestedTab = searchParams.get("tab");
+  const initialTab: AccountTab =
+    requestedTab === "add" ||
+    requestedTab === "history" ||
+    requestedTab === "excel"
+      ? requestedTab
+      : "dash";
+  const [tab, setTab] = useState<AccountTab>(initialTab);
+
+  useEffect(() => {
+    if (
+      requestedTab === "add" ||
+      requestedTab === "history" ||
+      requestedTab === "excel" ||
+      requestedTab === "dash"
+    ) {
+      setTab(requestedTab);
+    }
+  }, [requestedTab]);
   const [mode, setMode] = useState<FilterMode>("all");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
@@ -658,50 +681,92 @@ export function SalesAccountDashboardSection({
     <div className="space-y-6">
       <p className="text-sm text-muted-foreground">{filteredLabel}</p>
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-        <AccountStatCard
-          tone="primary"
-          label={isProfit ? "Available Profit Balance" : "Available Balance"}
-          value={rupee(stats.balance)}
-          icon={Wallet}
-          hint="Opening + Received − Expenses"
-        />
-        <AccountStatCard
-          label="Opening Balance"
-          value={rupee(stats.opening)}
-          icon={Landmark}
-        />
-        <AccountStatCard
-          label={isProfit ? "Total Profit Allocated" : "Total Amount Received"}
-          value={rupee(stats.allocated)}
-          icon={ArrowDownRight}
-        />
-        <AccountStatCard
-          label={
-            isProfit
-              ? "Total Profit Expenses"
-              : account === "food"
-                ? "Total Food Expenses"
-                : "Total Expenses"
-          }
-          value={rupee(stats.expenses)}
-          icon={ArrowUpRight}
-        />
-        <AccountStatCard
-          label={isProfit ? "Total Expenses (entries)" : "Total Purchases"}
-          value={stats.purchases}
-          icon={ReceiptText}
-        />
+      {/* Clean Vertical Summary Stack inside Account Tab */}
+      <div className="space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-primary/30 bg-accent/55 px-5 py-4 shadow-sm">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/15 text-primary">
+              <Wallet className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="text-xs font-semibold uppercase tracking-wider text-primary">
+                {isProfit ? "Current Profit Balance" : "Current Available Balance"}
+              </div>
+              <div className="mt-0.5 text-xs text-muted-foreground">
+                Opening ({rupee(stats.opening)}) + Received − Expenses
+              </div>
+            </div>
+          </div>
+          <div className="font-serif text-2xl font-bold tabular-nums text-primary">
+            {rupee(stats.balance)}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border bg-card px-5 py-4 shadow-sm">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/10 text-emerald-700">
+              <ArrowDownRight className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                {isProfit ? "Total Profit Allocated" : "Total Received / Allocated"}
+              </div>
+              <div className="mt-0.5 text-xs text-muted-foreground">
+                Opening Balance: {rupee(stats.opening)}
+              </div>
+            </div>
+          </div>
+          <div className="font-serif text-2xl font-bold tabular-nums text-foreground">
+            {rupee(stats.allocated)}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border bg-card px-5 py-4 shadow-sm">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-destructive/10 text-destructive">
+              <ArrowUpRight className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                {isProfit
+                  ? "Total Profit Spent (Expenses)"
+                  : account === "food"
+                    ? "Total Food Spent (Expenses)"
+                    : "Total Spent (Expenses)"}
+              </div>
+              <div className="mt-0.5 text-xs text-muted-foreground">
+                {stats.purchases} recorded transaction{stats.purchases === 1 ? "" : "s"}
+              </div>
+            </div>
+          </div>
+          <div className="font-serif text-2xl font-bold tabular-nums text-destructive">
+            {rupee(stats.expenses)}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border bg-card px-5 py-3.5 shadow-sm">
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-muted text-muted-foreground">
+              <Landmark className="h-4 w-4" />
+            </div>
+            <div className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              Opening Balance
+            </div>
+          </div>
+          <div className="text-lg font-bold tabular-nums text-foreground">
+            {rupee(stats.opening)}
+          </div>
+        </div>
       </div>
 
       {account === "food" && (
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="space-y-3.5">
           <AccountStatCard
             label="Food 70% Open Balance"
             value={rupee(stats.foodOpenBalance)}
             hint={`Allocated ${rupee(stats.foodOpenAllocated)} − Open Expenses ${rupee(stats.foodOpenExpenses)}`}
           />
-          <div className="flex flex-col justify-between rounded-2xl border bg-card p-4 shadow-sm">
+          <div className="flex flex-col justify-between rounded-2xl border bg-card p-5 shadow-sm">
             <div className="flex items-start justify-between gap-2">
               <div>
                 <div className="text-xs font-medium text-muted-foreground">
@@ -1138,11 +1203,13 @@ function SalesExpenseForm({
   const categories =
     account === "food"
       ? FOOD_CATEGORIES
-      : account === "product"
-        ? PRODUCT_CATEGORIES
-        : account === "delivery"
-          ? DELIVERY_CATEGORIES
-          : PROFIT_CATEGORIES;
+      : account === "kitchen"
+        ? KITCHEN_CATEGORIES
+        : account === "product"
+          ? PRODUCT_CATEGORIES
+          : account === "delivery"
+            ? DELIVERY_CATEGORIES
+            : PROFIT_CATEGORIES;
 
   const [category, setCategory] = useState<string>(
     expense?.category ?? categories[0]
@@ -1180,11 +1247,13 @@ function SalesExpenseForm({
       ? usesReserve
         ? Math.max(0, data.accountSummaries.foodReserve.unlockedAvailable)
         : Math.max(0, data.accountSummaries.foodOpen.balance)
-      : account === "product"
-        ? Math.max(0, data.accountSummaries.product.balance)
-        : account === "profit"
-          ? Math.max(0, data.accountSummaries.profit.balance)
-          : Math.max(0, availableBalance);
+      : account === "kitchen"
+        ? Math.max(0, data.accountSummaries.kitchen.balance)
+        : account === "product"
+          ? Math.max(0, data.accountSummaries.product.balance)
+          : account === "profit"
+            ? Math.max(0, data.accountSummaries.profit.balance)
+            : Math.max(0, availableBalance);
 
   function handleCategoryChange(nextCat: string) {
     setCategory(nextCat);
@@ -1225,6 +1294,11 @@ function SalesExpenseForm({
     if (!expense) {
       if (account === "product") {
         if (numAmt > Math.max(0, data.accountSummaries.product.balance) + 0.01) {
+          toast.error("Insufficient balance. Cannot add this expense.");
+          return;
+        }
+      } else if (account === "kitchen") {
+        if (numAmt > Math.max(0, data.accountSummaries.kitchen.balance) + 0.01) {
           toast.error("Insufficient balance. Cannot add this expense.");
           return;
         }
@@ -1519,6 +1593,7 @@ export function SalesFinancialReportsView({ data }: { data: TfbData }) {
             ["product", "Product Material"],
             ["profit", "Profit"],
             ["food", "Food Material"],
+            ["kitchen", "Kitchen"],
             ["delivery", "Delivery"],
           ] as const
         ).map(([k, lbl]) => (

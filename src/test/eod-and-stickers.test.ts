@@ -7,7 +7,7 @@ import { DEFAULT_ALLOCATION_SETTINGS } from "../lib/finance";
 import { getMasterMeal, MASTER_MENU } from "../lib/master-menu";
 import { scaleMealToTarget } from "../lib/scaling";
 import type { MealLogRecord } from "../lib/schedule";
-import type { TfbData } from "../lib/supabase-data";
+import { getStickerPublishForDate, type TfbData } from "../lib/supabase-data";
 
 function buildBaseTfbData(overrides: Partial<TfbData> = {}): TfbData {
   return {
@@ -15,6 +15,7 @@ function buildBaseTfbData(overrides: Partial<TfbData> = {}): TfbData {
     openingBalances: {
       product: 1000,
       delivery: 500,
+      kitchen: 0,
       profit: 0,
       food_open: 2000,
       food_reserve: 1000,
@@ -36,6 +37,7 @@ function buildBaseTfbData(overrides: Partial<TfbData> = {}): TfbData {
     accountSummaries: {
       product: { opening: 1000, allocated: 200, expenses: 150, balance: 1050, purchases: 1 },
       delivery: { opening: 500, allocated: 80, expenses: 0, balance: 580, purchases: 0 },
+      kitchen: { opening: 0, allocated: 150, expenses: 50, balance: 100, purchases: 1 },
       profit: { opening: 0, allocated: 31000, manualIncome: 0, expenses: 0, balance: 31000, purchases: 0 },
       foodOpen: { opening: 2000, allocated: 700, expenses: 450, balance: 2250, purchases: 1 },
       foodReserve: {
@@ -404,5 +406,65 @@ describe("EOD Unlock Gate, Report Calculation & Sticker Updates", () => {
     expect(html).not.toContain("#9e2a2b");
     // Customer phone must NOT appear anywhere on sticker
     expect(html).not.toContain("9999988888");
+  });
+
+  it("resolves today's sticker publish states from dailyStickerPublishes or checklist snapshot fallback", () => {
+    const fromTable = buildBaseTfbData({
+      dailyStickerPublishes: [
+        {
+          publish_date: "2026-12-31",
+          breakfast: { status: "saved", published: true },
+          lunch: { status: "no_update", published: true },
+          dinner: { status: "hidden", published: false },
+        },
+      ],
+    });
+    expect(getStickerPublishForDate(fromTable, "2026-12-31").breakfast).toEqual({
+      status: "saved",
+      published: true,
+    });
+    expect(getStickerPublishForDate(fromTable, "2026-12-31").lunch).toEqual({
+      status: "no_update",
+      published: true,
+    });
+    expect(getStickerPublishForDate(fromTable, "2026-12-31").dinner).toEqual({
+      status: "hidden",
+      published: false,
+    });
+
+    const fromFallback = buildBaseTfbData({
+      dailyChecklists: [
+        {
+          date: "2026-12-31",
+          meals_updated: false,
+          food_expense_checked: false,
+          food_no_expense: false,
+          product_expense_checked: false,
+          product_no_expense: false,
+          closed_at: null,
+          report_snapshot: {
+            date: "2026-12-31",
+            scheduledTotal: 0,
+            deliveredBreakfast: 0,
+            deliveredLunch: 0,
+            deliveredDinner: 0,
+            deliveredTotal: 0,
+            foodExpense: 0,
+            productExpense: 0,
+            paymentsCollected: 0,
+            newEnquiries: 0,
+            trialConversions: 0,
+            packageConversions: 0,
+            stickerPublishes: {
+              breakfast: { status: "saved", published: false },
+            },
+          },
+        },
+      ],
+    });
+    expect(getStickerPublishForDate(fromFallback, "2026-12-31").breakfast).toEqual({
+      status: "saved",
+      published: false,
+    });
   });
 });

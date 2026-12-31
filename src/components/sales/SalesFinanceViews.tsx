@@ -5,6 +5,7 @@ import {
   Banknote,
   Box,
   CheckCircle2,
+  ChefHat,
   Layers,
   Package,
   PiggyBank,
@@ -17,7 +18,7 @@ import {
   Wallet,
   XCircle,
 } from "lucide-react";
-import { rupee } from "@/lib/finance";
+import { isProfitLinkedExpenseFor, rupee } from "@/lib/finance";
 import { addDays, ddmmyyyy, todayISO } from "@/lib/schedule";
 import {
   addManualIncome,
@@ -82,7 +83,7 @@ export function SalesFinanceOverview({ data }: { data: TfbData }) {
     [data.payments, bounds[0], bounds[1]]
   );
 
-  const { foodOpen, foodReserve, product, delivery, profit } =
+  const { foodOpen, foodReserve, kitchen, product, delivery, profit } =
     data.accountSummaries;
 
   const totalReceived = activePays.reduce((s, p) => s + p.paid_amount, 0);
@@ -97,6 +98,152 @@ export function SalesFinanceOverview({ data }: { data: TfbData }) {
   const activeClientsCount = data.clients.filter(
     (c) => c.status === "active"
   ).length;
+
+  const combinedCurrentBalance =
+    profit.balance +
+    foodOpen.balance +
+    foodReserve.lockedBalance +
+    product.balance +
+    delivery.balance +
+    kitchen.balance;
+
+  // Compute period Received/Allocated & Spent respecting active date filter
+  const periodCards = useMemo(() => {
+    const isAll = mode === "all";
+    const profitAlloc = isAll
+      ? profit.opening + profit.allocated + profit.manualIncome
+      : activeAllocs.reduce((s, a) => s + Number(a.profit_amount || 0), 0);
+    const profitExp = isAll
+      ? profit.expenses
+      : activeExps
+          .filter((e) => e.account === "profit")
+          .reduce((s, e) => s + Number(e.amount || 0), 0);
+
+    const foodAlloc = isAll
+      ? foodOpen.opening + foodOpen.allocated + foodReserve.opening + foodReserve.allocated
+      : activeAllocs.reduce(
+          (s, a) =>
+            s +
+            Number(a.food_open_amount || 0) +
+            Number(a.food_reserve_amount || 0),
+          0
+        );
+    const foodExp = isAll
+      ? foodOpen.expenses + foodReserve.reserveExpenses
+      : activeExps
+          .filter(
+            (e) =>
+              e.account === "food" && !isProfitLinkedExpenseFor(e, "food")
+          )
+          .reduce((s, e) => s + Number(e.amount || 0), 0);
+
+    const prodAlloc = isAll
+      ? product.opening + product.allocated
+      : activeAllocs.reduce((s, a) => s + Number(a.product_amount || 0), 0);
+    const prodExp = isAll
+      ? product.expenses
+      : activeExps
+          .filter(
+            (e) =>
+              e.account === "product" && !isProfitLinkedExpenseFor(e, "product")
+          )
+          .reduce((s, e) => s + Number(e.amount || 0), 0);
+
+    const delAlloc = isAll
+      ? delivery.opening + delivery.allocated
+      : activeAllocs.reduce((s, a) => s + Number(a.delivery_amount || 0), 0);
+    const delExp = isAll
+      ? delivery.expenses
+      : activeExps
+          .filter((e) => e.account === "delivery")
+          .reduce((s, e) => s + Number(e.amount || 0), 0);
+
+    const kitAlloc = isAll
+      ? kitchen.opening + kitchen.allocated
+      : activeAllocs.reduce((s, a) => s + Number(a.kitchen_amount ?? 0), 0);
+    const kitExp = isAll
+      ? kitchen.expenses
+      : activeExps
+          .filter((e) => e.account === "kitchen")
+          .reduce((s, e) => s + Number(e.amount || 0), 0);
+
+    return [
+      {
+        key: "overall",
+        title: "Overall Payment",
+        subtitle: `Trial: ${rupee(trialPaid)} · Package: ${rupee(pkgPaid)} · Active Clients: ${activeClientsCount} · Meal Boxes: ${totalBoxes}`,
+        received: totalReceived,
+        spent: totalExpenses,
+        balance: combinedCurrentBalance,
+        icon: Banknote,
+        highlight: true,
+      },
+      {
+        key: "profit",
+        title: "Profit",
+        subtitle: isAll
+          ? `Allocated: ${rupee(profit.allocated)} · Manual Income: ${rupee(profit.manualIncome)}`
+          : "Selected period profit allocation & expenses",
+        received: profitAlloc,
+        spent: profitExp,
+        balance: profit.balance,
+        icon: PiggyBank,
+      },
+      {
+        key: "food",
+        title: "Food Material",
+        subtitle: `Open Balance: ${rupee(foodOpen.balance)} · 30% Reserve Balance: ${rupee(foodReserve.lockedBalance)}`,
+        received: foodAlloc,
+        spent: foodExp,
+        balance: foodOpen.balance + foodReserve.lockedBalance,
+        icon: ShoppingBasket,
+      },
+      {
+        key: "product",
+        title: "Product Material",
+        subtitle: "Meal boxes, stickers, labels & packaging materials",
+        received: prodAlloc,
+        spent: prodExp,
+        balance: product.balance,
+        icon: Package,
+      },
+      {
+        key: "delivery",
+        title: "Delivery",
+        subtitle: "Petrol & delivery service expenses",
+        received: delAlloc,
+        spent: delExp,
+        balance: delivery.balance,
+        icon: Truck,
+      },
+      {
+        key: "cooking",
+        title: "Cooking (Kitchen)",
+        subtitle: "Gas, utensils, electricity & kitchen operations",
+        received: kitAlloc,
+        spent: kitExp,
+        balance: kitchen.balance,
+        icon: ChefHat,
+      },
+    ];
+  }, [
+    mode,
+    profit,
+    foodOpen,
+    foodReserve,
+    product,
+    delivery,
+    kitchen,
+    activeAllocs,
+    activeExps,
+    totalReceived,
+    totalExpenses,
+    combinedCurrentBalance,
+    trialPaid,
+    pkgPaid,
+    activeClientsCount,
+    totalBoxes,
+  ]);
 
   const paymentClientMap = useMemo(() => {
     const payToClient = new Map<string, string>();
@@ -165,57 +312,7 @@ export function SalesFinanceOverview({ data }: { data: TfbData }) {
         }
       />
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-        <FinanceKpi
-          tone="primary"
-          label="Client Payments Received"
-          value={rupee(totalReceived)}
-          icon={Banknote}
-        />
-        <FinanceKpi
-          label="Product Material Balance"
-          value={rupee(product.balance)}
-          icon={Package}
-        />
-        <FinanceKpi
-          label="Profit Balance"
-          value={rupee(profit.balance)}
-          icon={PiggyBank}
-        />
-        <FinanceKpi
-          label="Food Material Balance"
-          value={rupee(foodOpen.balance + foodReserve.lockedBalance)}
-          icon={ShoppingBasket}
-          hint={`Open: ${rupee(foodOpen.balance)} · Reserve: ${rupee(foodReserve.lockedBalance)}`}
-        />
-        <FinanceKpi
-          label="Delivery Balance"
-          value={rupee(delivery.balance)}
-          icon={Truck}
-        />
-        <FinanceKpi
-          tone="wine"
-          label="Business Expenses"
-          value={rupee(totalExpenses)}
-          icon={Receipt}
-        />
-        <FinanceKpi
-          label="Trial Payments"
-          value={rupee(trialPaid)}
-          icon={Wallet}
-        />
-        <FinanceKpi
-          label="Package Payments"
-          value={rupee(pkgPaid)}
-          icon={Layers}
-        />
-        <FinanceKpi
-          label="Active Clients"
-          value={activeClientsCount}
-          icon={Users}
-        />
-        <FinanceKpi label="Total Meal Boxes" value={totalBoxes} icon={Box} />
-      </div>
+      <FinanceVerticalSummaryStack cards={periodCards} />
 
       <Card className="rounded-2xl border bg-card p-5 shadow-sm">
         <h3 className="mb-3 font-serif text-lg font-bold">
@@ -230,6 +327,7 @@ export function SalesFinanceOverview({ data }: { data: TfbData }) {
                 <th className="p-3">Client</th>
                 <th className="p-3 text-right">Boxes</th>
                 <th className="p-3 text-right">Product</th>
+                <th className="p-3 text-right">Kitchen</th>
                 <th className="p-3 text-right">Delivery</th>
                 <th className="p-3 text-right">Profit</th>
                 <th className="p-3 text-right">Food 70%</th>
@@ -240,7 +338,7 @@ export function SalesFinanceOverview({ data }: { data: TfbData }) {
               {activeAllocs.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={9}
+                    colSpan={10}
                     className="p-6 text-center text-sm text-muted-foreground"
                   >
                     No finance split entries in this period.
@@ -260,6 +358,9 @@ export function SalesFinanceOverview({ data }: { data: TfbData }) {
                     <td className="p-3 text-right">{a.boxes}</td>
                     <td className="p-3 text-right">
                       {rupee(a.product_amount)}
+                    </td>
+                    <td className="p-3 text-right">
+                      {rupee(a.kitchen_amount ?? 0)}
                     </td>
                     <td className="p-3 text-right">
                       {rupee(a.delivery_amount)}
@@ -655,6 +756,97 @@ export function SalesIncomeEntryView({ data }: { data: TfbData }) {
             ))}
         </div>
       </Card>
+    </div>
+  );
+}
+
+export interface FinanceVerticalCardItem {
+  key: string;
+  title: string;
+  subtitle?: string;
+  received: number;
+  spent: number;
+  balance: number;
+  icon: typeof Banknote;
+  highlight?: boolean;
+}
+
+export function FinanceVerticalSummaryStack({
+  cards,
+}: {
+  cards: FinanceVerticalCardItem[];
+}) {
+  return (
+    <div className="flex flex-col space-y-4">
+      {cards.map((card, idx) => {
+        const Icon = card.icon;
+        return (
+          <div
+            key={card.key}
+            className={`rounded-2xl border p-5 sm:p-6 shadow-sm transition ${
+              card.highlight
+                ? "border-primary/30 bg-accent/45"
+                : "border-border bg-card"
+            }`}
+          >
+            <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+              <div className="flex items-start gap-3">
+                <div
+                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border ${
+                    card.highlight
+                      ? "border-primary/30 bg-primary text-primary-foreground"
+                      : "border-border bg-muted/60 text-primary"
+                  }`}
+                >
+                  <Icon className="h-5 w-5" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-bold text-muted-foreground">
+                      {idx + 1}.
+                    </span>
+                    <h3 className="font-serif text-lg font-bold text-foreground">
+                      {card.title}
+                    </h3>
+                  </div>
+                  {card.subtitle && (
+                    <p className="mt-0.5 text-xs text-muted-foreground">
+                      {card.subtitle}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 md:min-w-[460px]">
+                <div className="rounded-xl border border-border/80 bg-card/90 px-4 py-3">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    Total Received / Allocated
+                  </div>
+                  <div className="mt-1 text-lg font-bold text-foreground tabular-nums">
+                    {rupee(card.received)}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-border/80 bg-card/90 px-4 py-3">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    Total Spent (Expenses)
+                  </div>
+                  <div className="mt-1 text-lg font-bold text-rose-700 tabular-nums">
+                    {rupee(card.spent)}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-900">
+                    Current Balance
+                  </div>
+                  <div className="mt-1 text-lg font-extrabold text-emerald-700 tabular-nums">
+                    {rupee(card.balance)}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 }

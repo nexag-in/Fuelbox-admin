@@ -37,8 +37,17 @@ export function isMealNonVeg(meal: ScaledMeal): boolean {
 export function formatStickerIngredientsLine(meal: ScaledMeal): string {
   return getDisplayIngredients(meal.ingredients)
     .map((i) => {
-      if (i.unit === "pcs") return `${i.name} ${i.qty}`;
-      return `${i.name} ${i.qty}g`;
+      const label = i.stickerName || i.raw.stickerName || i.name;
+      if (
+        i.hideWeightOnSticker ||
+        i.raw.hideWeightOnSticker ||
+        label.toLowerCase() === "fruits" ||
+        label.toLowerCase() === "fresh fruits"
+      ) {
+        return label;
+      }
+      if (i.unit === "pcs") return `${label} ${i.qty}`;
+      return `${label} ${i.qty}g`;
     })
     .join(" · ");
 }

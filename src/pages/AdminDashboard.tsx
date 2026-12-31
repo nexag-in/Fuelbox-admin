@@ -3,6 +3,8 @@ import { Navigate, Route, Routes, useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
+  ArrowLeftRight,
+  Banknote,
   CheckCircle2,
   ChefHat,
   ClipboardCheck,
@@ -14,11 +16,13 @@ import {
   ListChecks,
   LockOpen,
   Package,
+  PiggyBank,
   Plus,
   RotateCcw,
   Settings,
   Share2,
   ShieldCheck,
+  ShoppingBasket,
   Trash2,
   TrendingUp,
   Truck,
@@ -34,7 +38,11 @@ import {
 } from "@/components/sales/DailyChecklistAndReport";
 import { EnquiryListAndConversion } from "@/components/sales/EnquiryListAndConversion";
 import { QuotationGenerator } from "@/components/sales/QuotationGenerator";
+import { SalesFinanceConvertView } from "@/components/sales/SalesFinanceConvertView";
+import { FinanceVerticalSummaryStack } from "@/components/sales/SalesFinanceViews";
 import { AccountExpensePanel } from "@/components/shared/AccountExpensePanel";
+import { ItemsIngredientsManager } from "@/components/shared/ItemsIngredientsManager";
+import { TodaysStickersUpdatePanel } from "@/components/shared/TodaysStickersUpdatePanel";
 import { exportAccountWorkbook, exportClientsWorkbook } from "@/lib/excel-export";
 import { rupee } from "@/lib/finance";
 import {
@@ -45,13 +53,18 @@ import {
   type MasterMeal,
   type MenuIngredient,
 } from "@/lib/master-menu";
-import { ddmmyyyy } from "@/lib/schedule";
+import { ddmmyyyy, todayISO } from "@/lib/schedule";
 import {
   adminResolveSkipRequest,
+  adminRevertSkipRequest,
+  getPendingFinanceEntries,
+  getSkipDisplayStatus,
+  getStickerPublishForDate,
   resetMasterMenuMealOverride,
   reviewReserveUnlock,
   saveAllocationSettingsAndBalances,
   saveMasterMenuMealOverride,
+  type SkipRequestRecord,
   type StaffSession,
   type TfbData,
 } from "@/lib/supabase-data";
@@ -70,6 +83,7 @@ export function AdminDashboard({
   const pendingEnqCount = data.enquiries.filter(
     (e) => e.status !== "converted"
   ).length;
+  const pendingConvertCount = getPendingFinanceEntries(data).length;
 
   const nav: FinanceNavItem[] = [
     { to: "/admin", label: "Dashboard", icon: LayoutDashboard },
@@ -84,16 +98,24 @@ export function AdminDashboard({
     { to: "/admin/daily", label: "Daily Status", icon: ClipboardCheck },
     { to: "/admin/eod", label: "EOD Report", icon: Share2 },
     {
+      to: "/admin/finance-convert",
+      label: "Convert Bills",
+      icon: ArrowLeftRight,
+      badge: pendingConvertCount,
+    },
+    {
       to: "/admin/approvals",
       label: "30% Approvals",
       icon: LockOpen,
       badge: pendingUnlocks.length,
     },
     { to: "/admin/food", label: "Food 70/30", icon: ChefHat },
+    { to: "/admin/kitchen-finance", label: "Kitchen", icon: ChefHat },
     { to: "/admin/product", label: "Product", icon: Package },
     { to: "/admin/delivery", label: "Delivery", icon: Truck },
     { to: "/admin/profit", label: "Profit", icon: TrendingUp },
     { to: "/admin/menu", label: "Master Menu", icon: UtensilsCrossed },
+    { to: "/admin/items", label: "Items & Ingredients", icon: ListChecks },
     { to: "/admin/excel", label: "Excel Reports", icon: Download },
     { to: "/admin/settings", label: "Settings", icon: Settings },
     { to: "/admin/audit", label: "Audit Log", icon: History },
@@ -137,6 +159,10 @@ export function AdminDashboard({
         />
         <Route path="daily" element={<DailyStatusView data={data} />} />
         <Route path="eod" element={<EodReportView data={data} />} />
+        <Route
+          path="finance-convert"
+          element={<SalesFinanceConvertView data={data} />}
+        />
         <Route path="approvals" element={<AdminApprovals data={data} />} />
         <Route
           path="clients"
@@ -152,6 +178,12 @@ export function AdminDashboard({
           path="food"
           element={
             <AccountExpensePanel data={data} account="food" title="Food Material" />
+          }
+        />
+        <Route
+          path="kitchen-finance"
+          element={
+            <AccountExpensePanel data={data} account="kitchen" title="Kitchen" />
           }
         />
         <Route
@@ -173,6 +205,7 @@ export function AdminDashboard({
           }
         />
         <Route path="menu" element={<AdminMasterMenu data={data} />} />
+        <Route path="items" element={<ItemsIngredientsManager data={data} />} />
         <Route path="excel" element={<AdminExcelCenter data={data} />} />
         <Route path="settings" element={<AdminSettings data={data} />} />
         <Route path="audit" element={<AdminAuditLog data={data} />} />
@@ -183,7 +216,14 @@ export function AdminDashboard({
 }
 
 function AdminOverview({ data }: { data: TfbData }) {
-  const { foodOpen, foodReserve, product, delivery, profit } =
+  const [stickersModalOpen, setStickersModalOpen] = useState(false);
+  const todayPub = getStickerPublishForDate(data, todayISO());
+  const publishedCountToday = [
+    todayPub.breakfast.published,
+    todayPub.lunch.published,
+    todayPub.dinner.published,
+  ].filter(Boolean).length;
+  const { foodOpen, foodReserve, kitchen, product, delivery, profit } =
     data.accountSummaries;
   const activePays = data.payments.filter((p) => p.status === "active");
   const totalReceived = activePays.reduce((s, p) => s + p.paid_amount, 0);
@@ -200,52 +240,111 @@ function AdminOverview({ data }: { data: TfbData }) {
   const totalExpenses = data.expenses
     .filter((e) => e.status === "active")
     .reduce((s, e) => s + e.amount, 0);
+  const combinedBalance =
+    profit.balance +
+    foodOpen.balance +
+    foodReserve.lockedBalance +
+    product.balance +
+    delivery.balance +
+    kitchen.balance;
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold md:text-3xl">
-          Admin Master Dashboard
-        </h1>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Real-time overview across Sales, Kitchen 70/30, Product, Delivery &amp; Profit
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold md:text-3xl">
+            Admin Master Dashboard
+          </h1>
+          <p className="mt-1 text-sm text-muted-foreground">
+            Real-time overview across Overall Payment, Profit, Food Material, Product Material, Delivery &amp; Cooking
+          </p>
+        </div>
+        <Button onClick={() => setStickersModalOpen(true)}>
+          <UtensilsCrossed className="h-4 w-4" />
+          Today&apos;s Stickers Update
+          <span className="ml-1 rounded-full bg-white/20 px-2 py-0.5 text-[11px] font-bold">
+            {publishedCountToday}/3 Shown
+          </span>
+        </Button>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-        <StatCard
-          tone="green"
-          label="Client Payments Received"
-          value={rupee(totalReceived)}
-        />
-        <StatCard label="Product Balance" value={rupee(product.balance)} />
-        <StatCard label="Delivery Balance" value={rupee(delivery.balance)} />
-        <StatCard
-          tone="green"
-          label="Profit Balance"
-          value={rupee(profit.balance)}
-        />
-        <StatCard
-          label={`Food ${data.settings.foodOpenPct}% Open / ${data.settings.foodReservePct}% Reserve`}
-          value={`${rupee(foodOpen.balance)} / ${rupee(foodReserve.lockedBalance)}`}
-        />
-        <StatCard label="Business Expenses" value={rupee(totalExpenses)} />
-        <StatCard
-          tone="amber"
-          label="Client Outstanding"
-          value={rupee(totalBalance)}
-        />
-        <StatCard label="Trial Payments" value={rupee(trialPaid)} />
-        <StatCard label="Package Payments" value={rupee(pkgPaid)} />
-        <StatCard
-          label="Active Clients / Boxes"
-          value={`${data.clients.filter((c) => c.status === "active").length} / ${totalBoxes}`}
-        />
-      </div>
+      <FinanceVerticalSummaryStack
+        cards={[
+          {
+            key: "overall",
+            title: "Overall Payment",
+            subtitle: `Trial: ${rupee(trialPaid)} · Package: ${rupee(pkgPaid)} · Outstanding: ${rupee(totalBalance)} · Active Clients: ${data.clients.filter((c) => c.status === "active").length} · Boxes: ${totalBoxes}`,
+            received: totalReceived,
+            spent: totalExpenses,
+            balance: combinedBalance,
+            icon: Banknote,
+            highlight: true,
+          },
+          {
+            key: "profit",
+            title: "Profit",
+            subtitle: `Allocated: ${rupee(profit.allocated)} · Manual Income: ${rupee(profit.manualIncome)}`,
+            received: profit.opening + profit.allocated + profit.manualIncome,
+            spent: profit.expenses,
+            balance: profit.balance,
+            icon: PiggyBank,
+          },
+          {
+            key: "food",
+            title: "Food Material",
+            subtitle: `${data.settings.foodOpenPct}% Open Balance: ${rupee(foodOpen.balance)} · ${data.settings.foodReservePct}% Reserve Balance: ${rupee(foodReserve.lockedBalance)}`,
+            received:
+              foodOpen.opening +
+              foodOpen.allocated +
+              foodReserve.opening +
+              foodReserve.allocated,
+            spent: foodOpen.expenses + foodReserve.reserveExpenses,
+            balance: foodOpen.balance + foodReserve.lockedBalance,
+            icon: ShoppingBasket,
+          },
+          {
+            key: "product",
+            title: "Product Material",
+            subtitle: "Meal boxes, stickers, labels & packaging materials",
+            received: product.opening + product.allocated,
+            spent: product.expenses,
+            balance: product.balance,
+            icon: Package,
+          },
+          {
+            key: "delivery",
+            title: "Delivery",
+            subtitle: "Petrol & delivery service expenses",
+            received: delivery.opening + delivery.allocated,
+            spent: delivery.expenses,
+            balance: delivery.balance,
+            icon: Truck,
+          },
+          {
+            key: "cooking",
+            title: "Cooking (Kitchen)",
+            subtitle: "Gas, utensils, electricity & kitchen operations",
+            received: kitchen.opening + kitchen.allocated,
+            spent: kitchen.expenses,
+            balance: kitchen.balance,
+            icon: ChefHat,
+          },
+        ]}
+      />
 
       <AdminClientSkipRequests data={data} />
 
       <AdminApprovals data={data} />
+
+      <Modal
+        open={stickersModalOpen}
+        onClose={() => setStickersModalOpen(false)}
+        title="Today's Stickers Update · Live Client Portal Sync"
+        subtitle="Select any day/date to edit menus, mark No Update, or publish with Show"
+        maxWidth="max-w-5xl"
+      >
+        <TodaysStickersUpdatePanel data={data} />
+      </Modal>
     </div>
   );
 }
@@ -253,9 +352,10 @@ function AdminOverview({ data }: { data: TfbData }) {
 function AdminClientSkipRequests({ data }: { data: TfbData }) {
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
-  const pending = (data.skipRequests ?? []).filter(
-    (r) => r.status === "pending_admin"
-  );
+  const skipList = (data.skipRequests ?? []).slice(0, 15);
+  const pendingCount = skipList.filter(
+    (r) => r.status === "pending_admin" || r.status === "pending_client"
+  ).length;
 
   async function resolve(requestId: string, approve: boolean) {
     setBusy(true);
@@ -264,11 +364,24 @@ function AdminClientSkipRequests({ data }: { data: TfbData }) {
       await qc.invalidateQueries({ queryKey: ["tfb-data"] });
       toast.success(
         approve
-          ? "Skip approved & confirmed (+1 working day extended)!"
-          : "Client skip request rejected."
+          ? "Skip confirmed (+1 working day extended)!"
+          : "Client skip request cancelled."
       );
     } catch (e: any) {
       toast.error(e.message || "Failed to update skip request");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function revertSkip(req: SkipRequestRecord) {
+    setBusy(true);
+    try {
+      await adminRevertSkipRequest({ data, request: req });
+      await qc.invalidateQueries({ queryKey: ["tfb-data"] });
+      toast.success("Skip Reverted / Cancelled — meal & End Date restored.");
+    } catch (e: any) {
+      toast.error(e.message || "Failed to revert skip");
     } finally {
       setBusy(false);
     }
@@ -278,18 +391,20 @@ function AdminClientSkipRequests({ data }: { data: TfbData }) {
     <Card className="overflow-hidden shadow-card">
       <div className="flex items-center justify-between border-b bg-muted/50 px-4 py-3">
         <h3 className="text-sm font-bold">
-          Client Website Skip Requests Waiting for Admin Approval ({pending.length})
+          Skip Requests, 24h Auto-Approve &amp; Revert Queue ({skipList.length})
         </h3>
-        {pending.length > 0 && <Badge variant="amber">{pending.length} Pending</Badge>}
+        {pendingCount > 0 && <Badge variant="amber">{pendingCount} Pending</Badge>}
       </div>
       <div className="divide-y">
-        {pending.length === 0 ? (
+        {skipList.length === 0 ? (
           <div className="p-5 text-center text-sm text-muted-foreground">
-            No pending client skip requests.
+            No skip requests yet.
           </div>
         ) : (
-          pending.map((sr) => {
+          skipList.map((sr) => {
             const client = data.clients.find((c) => c.id === sr.client_id);
+            const display = getSkipDisplayStatus(sr);
+            const canRevert = sr.status !== "reverted" && sr.status !== "rejected";
             return (
               <div
                 key={sr.id}
@@ -304,29 +419,37 @@ function AdminClientSkipRequests({ data }: { data: TfbData }) {
                     · {ddmmyyyy(sr.skip_date)}
                   </div>
                   <div className="text-xs text-muted-foreground">
-                    Meals:{" "}
+                    {sr.initiated_by === "client" ? "Client Request" : "Admin Initiated"} · Meals:{" "}
                     {sr.meals
                       .map((m) => m.charAt(0).toUpperCase() + m.slice(1))
                       .join(", ")}
+                    {sr.status === "pending_client"
+                      ? " · Auto-approves after 24h if not confirmed"
+                      : ""}
                     {sr.reason ? ` · "${sr.reason}"` : ""}
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <Button
-                    size="sm"
-                    disabled={busy}
-                    onClick={() => resolve(sr.id, true)}
-                  >
-                    <CheckCircle2 className="h-3.5 w-3.5" /> Allow / Approve
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    disabled={busy}
-                    onClick={() => resolve(sr.id, false)}
-                  >
-                    <XCircle className="h-3.5 w-3.5" /> Reject
-                  </Button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant={display.variant}>{display.label}</Badge>
+                  {sr.status === "pending_admin" && (
+                    <Button
+                      size="sm"
+                      disabled={busy}
+                      onClick={() => resolve(sr.id, true)}
+                    >
+                      <CheckCircle2 className="h-3.5 w-3.5" /> Allow / Approve
+                    </Button>
+                  )}
+                  {canRevert && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={() => revertSkip(sr)}
+                    >
+                      <RotateCcw className="h-3.5 w-3.5" /> Revert / Cancel
+                    </Button>
+                  )}
                 </div>
               </div>
             );
@@ -906,6 +1029,12 @@ function AdminExcelCenter({ data }: { data: TfbData }) {
         </Button>
         <Button
           variant="outline"
+          onClick={() => exportAccountWorkbook(data, "kitchen")}
+        >
+          <Download className="h-4 w-4" /> Kitchen Expenses (.xlsx)
+        </Button>
+        <Button
+          variant="outline"
           onClick={() => exportAccountWorkbook(data, "product")}
         >
           <Download className="h-4 w-4" /> Product Material (.xlsx)
@@ -933,6 +1062,9 @@ function AdminSettings({ data }: { data: TfbData }) {
 
   const [productPerBox, setProductPerBox] = useState(data.settings.productPerBox);
   const [deliveryPerBox, setDeliveryPerBox] = useState(data.settings.deliveryPerBox);
+  const [kitchenPerBox, setKitchenPerBox] = useState(
+    data.settings.kitchenPerBox ?? 5
+  );
   const [profit1, setProfit1] = useState(data.settings.profitPerBox1Meal);
   const [profit2, setProfit2] = useState(data.settings.profitPerBox2Meals);
   const [profit3, setProfit3] = useState(data.settings.profitPerBox3Meals);
@@ -955,6 +1087,7 @@ function AdminSettings({ data }: { data: TfbData }) {
         settings: {
           productPerBox,
           deliveryPerBox,
+          kitchenPerBox,
           profitPerBox1Meal: profit1,
           profitPerBox2Meals: profit2,
           profitPerBox3Meals: profit3,
@@ -979,7 +1112,7 @@ function AdminSettings({ data }: { data: TfbData }) {
         Allocation Rates, 70/30 Ratio, Auto-Inactive &amp; Opening Balances
       </h2>
       <form onSubmit={submit} className="space-y-4 text-sm">
-        <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
+        <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-7">
           <div>
             <label className="text-xs font-semibold text-muted-foreground">
               Product / Box (₹)
@@ -988,6 +1121,17 @@ function AdminSettings({ data }: { data: TfbData }) {
               type="number"
               value={productPerBox}
               onChange={(e) => setProductPerBox(Number(e.target.value) || 0)}
+              className="mt-1 w-full rounded-xl border px-3 py-2 font-bold"
+            />
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Kitchen / Box (₹)
+            </label>
+            <input
+              type="number"
+              value={kitchenPerBox}
+              onChange={(e) => setKitchenPerBox(Number(e.target.value) || 0)}
               className="mt-1 w-full rounded-xl border px-3 py-2 font-bold"
             />
           </div>
@@ -1087,10 +1231,11 @@ function AdminSettings({ data }: { data: TfbData }) {
           <div className="mb-2 text-xs font-bold uppercase text-muted-foreground">
             Opening Balances (₹)
           </div>
-          <div className="grid gap-3 sm:grid-cols-5">
+          <div className="grid gap-3 sm:grid-cols-6">
             {[
               ["food_open", "Food Open"],
               ["food_reserve", "Food Reserve"],
+              ["kitchen", "Kitchen"],
               ["product", "Product"],
               ["delivery", "Delivery"],
               ["profit", "Profit"],

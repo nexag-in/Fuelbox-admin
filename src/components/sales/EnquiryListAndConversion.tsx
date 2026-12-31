@@ -23,6 +23,13 @@ import {
   EditableAllocationPreview,
   sumAllocation,
 } from "@/components/shared/EditableAllocationPreview";
+import { MealWisePaymentSection } from "@/components/shared/MealWisePaymentSection";
+import {
+  calculateSlotPlanDefaults,
+  getActiveMealNames,
+  sumMealPaymentMap,
+  type MealSlotPayMap,
+} from "@/lib/meal-payment";
 import { DAYS_OF_WEEK, MEAL_LABEL_MAP, type MealType } from "@/lib/master-menu";
 import {
   downloadClientQuotationPdf,
@@ -347,12 +354,12 @@ export function EnquiryListAndConversion({
               ) : (
                 filtered.map((enq) => (
                   <tr key={enq.id} className="border-b last:border-0 hover:bg-muted/30">
-                    <td className="p-3 text-xs text-muted-foreground">
+                    <td className="p-4 text-xs text-muted-foreground">
                       {ddmmyyyy(enq.created_at.slice(0, 10))}
                     </td>
-                    <td className="p-3">
+                    <td className="p-4">
                       <div className="font-semibold">{enq.name}</div>
-                      <div className="text-xs text-muted-foreground">
+                      <div className="mt-0.5 text-xs text-muted-foreground">
                         {enq.phone} · {enq.lead_source}
                         {enq.lead_source_detail ? ` (${enq.lead_source_detail})` : ""}
                       </div>
@@ -545,6 +552,10 @@ function ConvertEnquiryModal({
   const [productRate, setProductRate] = useState<number>(
     enquiry.product_cost_per_box || data.settings.productPerBox
   );
+  const [kitchenRate, setKitchenRate] = useState<number>(
+    enquiry.kitchen_cost_per_box ??
+      Number(enquiry.custom_meal_targets?.kitchenPerBox ?? data.settings.kitchenPerBox ?? 5)
+  );
   const [deliveryRate, setDeliveryRate] = useState<number>(
     enquiry.delivery_cost_per_box || data.settings.deliveryPerBox
   );
@@ -602,7 +613,8 @@ function ConvertEnquiryModal({
     schedVal: Schedule,
     prodVal: number,
     delVal: number,
-    profVal: number
+    profVal: number,
+    kitVal: number = kitchenRate
   ) {
     const counts: Partial<Record<MealType, number>> | undefined = isBoxType
       ? Object.fromEntries(
@@ -620,6 +632,7 @@ function ConvertEnquiryModal({
       durationDays: Math.max(1, daysVal),
       schedule: schedVal,
       productPerBox: prodVal,
+      kitchenPerBox: kitVal,
       profitPerBox: profVal,
       deliveryPerBox: delVal,
       discountType: enquiry.discount_type || "none",
@@ -642,17 +655,88 @@ function ConvertEnquiryModal({
         schedule,
         productRate,
         deliveryRate,
-        profitRate
+        profitRate,
+        kitchenRate
       ),
-    [confirmedMeals, durationDays, schedule, productRate, deliveryRate, profitRate, effectiveMenuForCalc]
+    [
+      confirmedMeals,
+      durationDays,
+      schedule,
+      productRate,
+      deliveryRate,
+      profitRate,
+      kitchenRate,
+      effectiveMenuForCalc,
+    ]
   );
 
-  const [totalAmount, setTotalAmount] = useState<number>(
-    enquiry.final_total_price > 0 ? enquiry.final_total_price : livePricing.finalTotal
+  const calculatedMealDefaults = useMemo(
+    () =>
+      calculateSlotPlanDefaults({
+        scaledMenu: effectiveMenuForCalc,
+        meals: confirmedMeals,
+        durationDays,
+        schedule,
+        productRate,
+        deliveryRate,
+        kitchenRate,
+        profitRate,
+        discountType: enquiry.discount_type || "none",
+        discountValue: enquiry.discount_value || 0,
+        totalBoxesOverride:
+          storedTotalBoxes &&
+          durationDays === enquiry.duration_days &&
+          confirmedMeals.length === enquiry.meals.length
+            ? storedTotalBoxes
+            : undefined,
+      }),
+    [
+      effectiveMenuForCalc,
+      confirmedMeals,
+      durationDays,
+      schedule,
+      productRate,
+      deliveryRate,
+      kitchenRate,
+      profitRate,
+      enquiry.discount_type,
+      enquiry.discount_value,
+      enquiry.duration_days,
+      enquiry.meals.length,
+      storedTotalBoxes,
+    ]
   );
-  const [paidAmount, setPaidAmount] = useState<number>(
-    enquiry.final_total_price > 0 ? enquiry.final_total_price : livePricing.finalTotal
-  );
+
+  const [mealPaymentPlan, setMealPaymentPlan] = useState<MealSlotPayMap>(() => {
+    const active = getActiveMealNames(enquiry.meals);
+    const storedPlan = enquiry.custom_meal_targets?.mealPaymentPlan as
+      | MealSlotPayMap
+      | undefined;
+    const initialDefaults = calculateSlotPlanDefaults({
+      scaledMenu: effectiveMenuForCalc,
+      meals: enquiry.meals,
+      durationDays: enquiry.duration_days,
+      schedule: enquiry.schedule,
+      productRate,
+      deliveryRate,
+      kitchenRate,
+      profitRate,
+      discountType: enquiry.discount_type || "none",
+      discountValue: enquiry.discount_value || 0,
+      totalBoxesOverride: storedTotalBoxes,
+    });
+    const out: MealSlotPayMap = {};
+    for (const mn of active) {
+      const slotTotal = Number(
+        storedPlan?.[mn]?.total ?? initialDefaults[mn] ?? 0
+      );
+      out[mn] = {
+        total: slotTotal,
+        paid: Number(storedPlan?.[mn]?.paid ?? slotTotal),
+      };
+    }
+    return out;
+  });
   const [paidManuallyEdited, setPaidManuallyEdited] = useState(false);
   const [method, setMethod] = useState<string>("UPI");
   const [dueDate, setDueDate] = useState<string>(addDays(todayISO(), 5));
@@ -661,31 +745,61 @@ function ConvertEnquiryModal({
       enquiry.custom_meal_targets?.customAllocation ?? null
     );
 
+  const activeMealNames = useMemo(
+    () => getActiveMealNames(confirmedMeals),
+    [confirmedMeals]
+  );
+  const {
+    totalAmount,
+    paidAmount,
+    balanceAmount,
+  } = useMemo(
+    () => sumMealPaymentMap(activeMealNames, mealPaymentPlan),
+    [activeMealNames, mealPaymentPlan]
+  );
+
   function syncPriceFromParams(
     nextMeals: MealSlot[],
     nextDuration: number,
     nextSched: Schedule,
     nextProd: number,
     nextDel: number,
-    nextProf: number
+    nextProf: number,
+    nextKit: number = kitchenRate
   ) {
-    const nextPricing = computePricingTotal(
-      nextMeals,
-      nextDuration,
-      nextSched,
-      nextProd,
-      nextDel,
-      nextProf
-    );
-    setTotalAmount(nextPricing.finalTotal);
-    if (!paidManuallyEdited) {
-      setPaidAmount(nextPricing.finalTotal);
-    }
+    const nextMealTotals = calculateSlotPlanDefaults({
+      scaledMenu: effectiveMenuForCalc,
+      meals: nextMeals,
+      durationDays: nextDuration,
+      schedule: nextSched,
+      productRate: nextProd,
+      deliveryRate: nextDel,
+      kitchenRate: nextKit,
+      profitRate: nextProf,
+      discountType: enquiry.discount_type || "none",
+      discountValue: enquiry.discount_value || 0,
+      totalBoxesOverride:
+        storedTotalBoxes &&
+        nextDuration === enquiry.duration_days &&
+        nextMeals.length === enquiry.meals.length
+          ? storedTotalBoxes
+          : undefined,
+    });
+    setMealPaymentPlan((prev) => {
+      const next: MealSlotPayMap = {};
+      for (const mn of getActiveMealNames(nextMeals)) {
+        const t = Number(nextMealTotals[mn] ?? 0);
+        next[mn] = {
+          total: t,
+          paid: paidManuallyEdited ? Number(prev[mn]?.paid ?? 0) : t,
+        };
+      }
+      return next;
+    });
     setCustomAllocation(null);
   }
 
   const endDate = computeEndDate(startDate, durationDays, schedule);
-  const balanceAmount = Math.max(0, totalAmount - paidAmount);
   const boxes =
     storedTotalBoxes &&
     durationDays === enquiry.duration_days &&
@@ -698,6 +812,7 @@ function ConvertEnquiryModal({
     totalBoxes: boxes,
     productRate,
     deliveryRate,
+    kitchenRate,
     profitRate,
     foodOpenPct: data.settings.foodOpenPct,
     foodReservePct: data.settings.foodReservePct,
@@ -767,12 +882,14 @@ function ConvertEnquiryModal({
         dueDate: balanceAmount > 0 ? dueDate : null,
         productRate,
         deliveryRate,
+        kitchenRate,
         profitRate,
         customAllocation,
+        mealPaymentPlan,
       });
       await qc.invalidateQueries({ queryKey: ["tfb-data"] });
       toast.success(
-        `Converted ${enquiry.name} (${client.code}) & split funds in Supabase!`
+        `Converted ${enquiry.name} (${client.code}) — payment queued in Finance → Convert!`
       );
       onConverted(client.id);
     } catch (e: any) {
@@ -1035,44 +1152,37 @@ function ConvertEnquiryModal({
           </div>
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-4">
+        <MealWisePaymentSection
+          meals={confirmedMeals}
+          value={mealPaymentPlan}
+          defaultTotals={calculatedMealDefaults}
+          onChange={(next) => {
+            const nextPaidSum = sumMealPaymentMap(activeMealNames, next).paidAmount;
+            if (Math.abs(nextPaidSum - paidAmount) > 0.01) {
+              setPaidManuallyEdited(true);
+            }
+            setMealPaymentPlan(next);
+            setCustomAllocation(null);
+          }}
+          onResetTotals={() => {
+            setMealPaymentPlan((prev) => {
+              const next: MealSlotPayMap = {};
+              for (const mn of activeMealNames) {
+                next[mn] = {
+                  total: Number(calculatedMealDefaults[mn] ?? 0),
+                  paid: Number(prev[mn]?.paid ?? 0),
+                };
+              }
+              return next;
+            });
+          }}
+          title="Total & Paid Now — Breakfast / Lunch / Dinner (or Overall)"
+        />
+
+        <div className="grid gap-3 sm:grid-cols-2">
           <div>
             <label className="text-xs font-semibold text-muted-foreground">
-              Total Amount (₹)
-            </label>
-            <input
-              type="number"
-              value={totalAmount}
-              onChange={(e) => setTotalAmount(Number(e.target.value) || 0)}
-              className="mt-1 w-full rounded-xl border px-3 py-2 font-semibold"
-            />
-          </div>
-          <div>
-            <label className="text-xs font-semibold text-muted-foreground">
-              Paid Now (₹)
-            </label>
-            <input
-              type="number"
-              value={paidAmount}
-              onChange={(e) => {
-                setPaidManuallyEdited(true);
-                setPaidAmount(Number(e.target.value) || 0);
-                setCustomAllocation(null);
-              }}
-              className="mt-1 w-full rounded-xl border px-3 py-2 font-semibold text-emerald-700"
-            />
-          </div>
-          <div>
-            <label className="text-xs font-semibold text-muted-foreground">
-              Balance (₹)
-            </label>
-            <div className="mt-1 rounded-xl border bg-muted/50 px-3 py-2 font-bold text-amber-700">
-              {rupee(balanceAmount)}
-            </div>
-          </div>
-          <div>
-            <label className="text-xs font-semibold text-muted-foreground">
-              Method
+              Payment Method
             </label>
             <select
               value={method}
@@ -1086,48 +1196,27 @@ function ConvertEnquiryModal({
               ))}
             </select>
           </div>
+          {balanceAmount > 0 && (
+            <div>
+              <label className="text-xs font-semibold text-muted-foreground">
+                Balance Due Date
+              </label>
+              <input
+                type="date"
+                value={dueDate}
+                onChange={(e) => setDueDate(e.target.value)}
+                className="mt-1 w-full rounded-xl border px-3 py-2 text-sm"
+              />
+            </div>
+          )}
         </div>
 
-        {balanceAmount > 0 && (
-          <div className="w-48">
-            <label className="text-xs font-semibold text-muted-foreground">
-              Balance Due Date
-            </label>
-            <input
-              type="date"
-              value={dueDate}
-              onChange={(e) => setDueDate(e.target.value)}
-              className="mt-1 w-full rounded-xl border px-3 py-1.5 text-xs"
-            />
+        <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 text-xs space-y-2">
+          <div className="font-semibold text-amber-900">
+            Payment ({rupee(paidAmount)}) will be saved to Pending Bills — open{" "}
+            <span className="font-bold">Finance → Convert</span> to review Breakfast / Lunch / Dinner amounts and click <span className="font-bold">Convert into Finance</span>.
           </div>
-        )}
-
-        <EditableAllocationPreview
-          boxes={boxes}
-          targetAmount={paidAmount}
-          autoSplit={splitPreview}
-          foodOpenPct={data.settings.foodOpenPct}
-          foodReservePct={data.settings.foodReservePct}
-          productRate={productRate}
-          deliveryRate={deliveryRate}
-          profitRate={profitRate}
-          onRatesChange={(nextRates) => {
-            setProductRate(nextRates.productRate);
-            setDeliveryRate(nextRates.deliveryRate);
-            setProfitRate(nextRates.profitRate);
-            syncPriceFromParams(
-              confirmedMeals,
-              durationDays,
-              schedule,
-              nextRates.productRate,
-              nextRates.deliveryRate,
-              nextRates.profitRate
-            );
-          }}
-          value={customAllocation}
-          onChange={setCustomAllocation}
-        >
-          <div className="flex flex-wrap gap-4">
+          <div className="flex flex-wrap gap-4 text-slate-700">
             <span>
               Plan Raw Material Forecast: <strong>Chicken {rawForecast.chickenKg} kg</strong>
             </span>
@@ -1141,14 +1230,14 @@ function ConvertEnquiryModal({
               <strong>Eggs {rawForecast.eggsPcs} pcs</strong>
             </span>
           </div>
-        </EditableAllocationPreview>
+        </div>
 
         <div className="flex justify-end gap-2 pt-2">
           <Button variant="outline" onClick={onClose}>
             Cancel
           </Button>
           <Button onClick={handleConfirm} disabled={busy}>
-            Activate Client & Split Funds
+            Activate Client
           </Button>
         </div>
       </div>
@@ -1159,11 +1248,34 @@ function ConvertEnquiryModal({
 
 const ENQ_LEAD_SOURCES = [
   "Direct TFB Website",
-  "Instagram",
-  "Poster",
+  "Google",
+  "Social Media",
+  "Direct Shop Visit",
   "Gym",
-  "Reference",
+  "Others",
 ] as const;
+
+function normalizeEnqLeadSource(
+  src?: string,
+  detail?: string
+): { leadSource: string; leadSourceDetail: string } {
+  const s = (src || "").trim();
+  const d = (detail || "").trim();
+  if ((ENQ_LEAD_SOURCES as readonly string[]).includes(s)) {
+    return { leadSource: s, leadSourceDetail: d };
+  }
+  if (/instagram|facebook|youtube|social/i.test(s)) {
+    return { leadSource: "Social Media", leadSourceDetail: d || s };
+  }
+  if (s) {
+    return { leadSource: "Others", leadSourceDetail: d ? `${s} (${d})` : s };
+  }
+  return { leadSource: "Direct TFB Website", leadSourceDetail: d };
+}
+
+function isEnqDetailRequired(src: string): boolean {
+  return src === "Social Media" || src === "Gym" || src === "Others";
+}
 
 function EditEnquiryModal({
   enquiry,
@@ -1186,9 +1298,13 @@ function EditEnquiryModal({
   const [activity, setActivity] = useState<ActivityLevel>(
     (enquiry.activity as ActivityLevel) || ACTIVITY_OPTIONS[2].value
   );
-  const [leadSource, setLeadSource] = useState<string>(enquiry.lead_source);
+  const initialLead = normalizeEnqLeadSource(
+    enquiry.lead_source,
+    enquiry.lead_source_detail
+  );
+  const [leadSource, setLeadSource] = useState<string>(initialLead.leadSource);
   const [leadSourceDetail, setLeadSourceDetail] = useState<string>(
-    enquiry.lead_source_detail || ""
+    initialLead.leadSourceDetail
   );
   const [dietPreference, setDietPreference] = useState<DietPreference>(
     (enquiry.custom_meal_targets?.dietPreference as DietPreference) || "Non-Veg"
@@ -1225,6 +1341,10 @@ function EditEnquiryModal({
   const [productPerBox, setProductPerBox] = useState<number>(
     enquiry.product_cost_per_box
   );
+  const [kitchenPerBox, setKitchenPerBox] = useState<number>(
+    enquiry.kitchen_cost_per_box ??
+      Number(enquiry.custom_meal_targets?.kitchenPerBox ?? data.settings.kitchenPerBox ?? 5)
+  );
   const [profitPerBox, setProfitPerBox] = useState<number>(enquiry.profit_per_box);
   const [deliveryPerBox, setDeliveryPerBox] = useState<number>(
     enquiry.delivery_cost_per_box
@@ -1251,6 +1371,7 @@ function EditEnquiryModal({
         totalBoxes: boxes,
         productRate: productPerBox,
         deliveryRate: deliveryPerBox,
+        kitchenRate: kitchenPerBox,
         profitRate: profitPerBox,
         foodOpenPct: data.settings.foodOpenPct,
         foodReservePct: data.settings.foodReservePct,
@@ -1260,6 +1381,7 @@ function EditEnquiryModal({
       boxes,
       productPerBox,
       deliveryPerBox,
+      kitchenPerBox,
       profitPerBox,
       data.settings.foodOpenPct,
       data.settings.foodReservePct,
@@ -1296,6 +1418,7 @@ function EditEnquiryModal({
       durationDays,
       schedule,
       productPerBox,
+      kitchenPerBox,
       profitPerBox,
       deliveryPerBox,
       discountType,
@@ -1313,6 +1436,10 @@ function EditEnquiryModal({
       toast.error("Name and Phone Number are required.");
       return;
     }
+    if (isEnqDetailRequired(leadSource) && !leadSourceDetail.trim()) {
+      toast.error("Please enter the Lead Source platform/gym/custom details.");
+      return;
+    }
     if (
       customAllocation &&
       Math.abs(sumAllocation(customAllocation) - finalTotalPrice) > 1
@@ -1324,8 +1451,11 @@ function EditEnquiryModal({
     }
 
     const subtotal =
-      Math.round((avgFoodPerBox + productPerBox + profitPerBox + deliveryPerBox) * boxes * 100) /
-      100;
+      Math.round(
+        (avgFoodPerBox + productPerBox + kitchenPerBox + profitPerBox + deliveryPerBox) *
+          boxes *
+          100
+      ) / 100;
     const discountAmount =
       discountType === "percent"
         ? Math.round(subtotal * (Math.min(100, Math.max(0, discountValue)) / 100) * 100) /
@@ -1346,7 +1476,9 @@ function EditEnquiryModal({
         goal,
         activity,
         leadSource,
-        leadSourceDetail: leadSourceDetail.trim(),
+        leadSourceDetail: isEnqDetailRequired(leadSource)
+          ? leadSourceDetail.trim()
+          : "",
         targetProtein: protein,
         targetCarbs: carbs,
         targetFat: fat,
@@ -1368,6 +1500,7 @@ function EditEnquiryModal({
         scaledMenu,
         avgFoodPerBox,
         productCostPerBox: productPerBox,
+        kitchenCostPerBox: kitchenPerBox,
         profitPerBox,
         deliveryCostPerBox: deliveryPerBox,
         discountType,
@@ -1496,15 +1629,19 @@ function EditEnquiryModal({
           </div>
         </div>
 
-        <div className="grid gap-3 sm:grid-cols-3">
+        <div className="grid gap-4 sm:grid-cols-3">
           <div>
             <label className="text-xs font-semibold text-muted-foreground">
-              Lead Source
+              Lead Source *
             </label>
             <select
               value={leadSource}
-              onChange={(e) => setLeadSource(e.target.value)}
-              className="mt-1 w-full rounded-xl border bg-card px-2.5 py-1.5"
+              onChange={(e) => {
+                const next = e.target.value;
+                setLeadSource(next);
+                if (!isEnqDetailRequired(next)) setLeadSourceDetail("");
+              }}
+              className="mt-1.5 w-full rounded-xl border bg-card px-3 py-2"
             >
               {ENQ_LEAD_SOURCES.map((ls) => (
                 <option key={ls} value={ls}>
@@ -1513,16 +1650,30 @@ function EditEnquiryModal({
               ))}
             </select>
           </div>
-          <div>
-            <label className="text-xs font-semibold text-muted-foreground">
-              Gym / Referrer Detail
-            </label>
-            <input
-              value={leadSourceDetail}
-              onChange={(e) => setLeadSourceDetail(e.target.value)}
-              className="mt-1 w-full rounded-xl border px-3 py-1.5"
-            />
-          </div>
+          {isEnqDetailRequired(leadSource) && (
+            <div>
+              <label className="text-xs font-semibold text-muted-foreground">
+                {leadSource === "Social Media"
+                  ? "Platform Name *"
+                  : leadSource === "Gym"
+                    ? "Gym Name *"
+                    : "Custom Source Details *"}
+              </label>
+              <input
+                required
+                value={leadSourceDetail}
+                onChange={(e) => setLeadSourceDetail(e.target.value)}
+                placeholder={
+                  leadSource === "Social Media"
+                    ? "e.g. Instagram, Facebook, YouTube"
+                    : leadSource === "Gym"
+                      ? "Enter Gym Name"
+                      : "Enter custom source details"
+                }
+                className="mt-1.5 w-full rounded-xl border px-3 py-2"
+              />
+            </div>
+          )}
           <div>
             <label className="text-xs font-semibold text-muted-foreground">
               Macro Split Mode
@@ -1530,7 +1681,7 @@ function EditEnquiryModal({
             <select
               value={splitMode}
               onChange={(e) => setSplitMode(e.target.value)}
-              className="mt-1 w-full rounded-xl border bg-card px-2.5 py-1.5"
+              className="mt-1.5 w-full rounded-xl border bg-card px-3 py-2"
             >
               <option value="equal_33">33.33% Standard Split</option>
               <option value="custom">Custom Per-Meal Target</option>
@@ -1677,7 +1828,7 @@ function EditEnquiryModal({
             </Button>
           </div>
 
-          <div className="grid gap-2 sm:grid-cols-6">
+          <div className="grid gap-2 sm:grid-cols-7">
             <div>
               <label className="text-[11px] text-muted-foreground">
                 Avg Food/box
@@ -1697,6 +1848,17 @@ function EditEnquiryModal({
                 type="number"
                 value={productPerBox}
                 onChange={(e) => setProductPerBox(Number(e.target.value) || 0)}
+                className="mt-1 w-full rounded-lg border bg-card px-2 py-1 text-xs font-bold"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] text-muted-foreground">
+                Kitchen/box (₹)
+              </label>
+              <input
+                type="number"
+                value={kitchenPerBox}
+                onChange={(e) => setKitchenPerBox(Number(e.target.value) || 0)}
                 className="mt-1 w-full rounded-lg border bg-card px-2 py-1 text-xs font-bold"
               />
             </div>
@@ -1771,10 +1933,12 @@ function EditEnquiryModal({
             foodReservePct={data.settings.foodReservePct}
             productRate={productPerBox}
             deliveryRate={deliveryPerBox}
+            kitchenRate={kitchenPerBox}
             profitRate={profitPerBox}
             onRatesChange={(nextRates) => {
               setProductPerBox(nextRates.productRate);
               setDeliveryPerBox(nextRates.deliveryRate);
+              setKitchenPerBox(nextRates.kitchenRate);
               setProfitPerBox(nextRates.profitRate);
               setCustomAllocation(null);
             }}

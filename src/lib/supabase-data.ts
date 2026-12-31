@@ -17,11 +17,14 @@ import {
   type FinAccount,
 } from "./finance";
 import {
+  getDisplayIngredients,
   getStandardIngredientPerUnit,
   MASTER_MENU,
   STANDARD_INGREDIENT_NUTRITION,
   sumIngredientsMacros,
   type DayOfWeek,
+  type IngredientUnit,
+  type MacroRole,
   type MasterMeal,
   type MealType,
   type MenuIngredient,
@@ -31,6 +34,13 @@ import {
   type ScaledMeal,
 } from "./scaling";
 import {
+  encodeMealPayTag,
+  extractMealPayFromNotes,
+  type MealPaidSplit,
+  type MealSlotPayMap,
+} from "./meal-payment";
+import {
+  allocateTotalBoxesBySlot,
   buildPlanDays,
   buildSubscriptionPlanDays,
   carryForwardDate,
@@ -38,6 +48,7 @@ import {
   dailyPlannedBoxes,
   ddmmyyyy,
   endWithCarry,
+  MEAL_ORDER,
   slotBoxCount,
   todayISO,
   type MealLogRecord,
@@ -80,6 +91,7 @@ export interface EnquiryRecord {
   scaled_menu: ScaledMeal[];
   avg_food_per_box: number;
   product_cost_per_box: number;
+  kitchen_cost_per_box?: number;
   profit_per_box: number;
   delivery_cost_per_box: number;
   discount_type: "none" | "percent" | "flat";
@@ -117,7 +129,13 @@ export interface SkipRequestRecord {
   skip_date: string;
   meals: string[];
   initiated_by: "client" | "admin";
-  status: "pending_admin" | "pending_client" | "confirmed" | "rejected";
+  status:
+    | "pending_admin"
+    | "pending_client"
+    | "confirmed"
+    | "auto_approved"
+    | "rejected"
+    | "reverted";
   reason: string;
   admin_note: string;
   created_at: string;
@@ -143,6 +161,7 @@ export interface SubscriptionRecord {
   package_amount: number;
   product_rate: number;
   delivery_rate: number;
+  kitchen_rate?: number;
   profit_rate: number;
   notes: string;
   created_at: string;
@@ -185,6 +204,7 @@ export interface PaymentAllocationRecord {
   boxes: number;
   product_amount: number;
   delivery_amount: number;
+  kitchen_amount?: number;
   profit_amount: number;
   food_total_amount: number;
   food_open_amount: number;
@@ -240,6 +260,21 @@ export interface ManualIncomeRecord {
   created_at: string;
 }
 
+export type StickerSlotStatus = "hidden" | "saved" | "no_update";
+
+export interface StickerSlotState {
+  status: StickerSlotStatus;
+  published: boolean;
+}
+
+export interface DailyStickerPublishRecord {
+  publish_date: string;
+  breakfast: StickerSlotState;
+  lunch: StickerSlotState;
+  dinner: StickerSlotState;
+  updated_at?: string;
+}
+
 export interface DailyChecklistRecord {
   date: string;
   meals_updated: boolean;
@@ -261,7 +296,32 @@ export interface DailyChecklistRecord {
     newEnquiries: number;
     trialConversions: number;
     packageConversions: number;
+    stickerPublishes?: {
+      breakfast?: StickerSlotState;
+      lunch?: StickerSlotState;
+      dinner?: StickerSlotState;
+    };
   } | null;
+}
+
+export interface MasterCatalogItem {
+  id: string;
+  name: string;
+  unit: IngredientUnit;
+  pricingMode: "per_unit" | "flat" | "tiered";
+  unitCost: number;
+  baseCost: number;
+  costLabel: string;
+  defaultQty: number;
+  minQty?: number;
+  maxQty?: number;
+  macroRole: MacroRole;
+  proteinPerUnit: number;
+  carbsPerUnit: number;
+  fiberPerUnit: number;
+  fatPerUnit: number;
+  caloriesPerUnit: number;
+  isDefault?: boolean;
 }
 
 export interface AuditLogRecord {
@@ -288,6 +348,10 @@ export interface TfbData {
     macro_role: string;
   }[];
   masterMenu: MasterMeal[];
+  catalogConfig?: {
+    customItems: MasterCatalogItem[];
+    deletedNames: string[];
+  };
   enquiries: EnquiryRecord[];
   clients: ClientRecord[];
   subscriptions: SubscriptionRecord[];
@@ -299,11 +363,13 @@ export interface TfbData {
   expenses: ExpenseRecord[];
   manualIncome: ManualIncomeRecord[];
   dailyChecklists: DailyChecklistRecord[];
+  dailyStickerPublishes?: DailyStickerPublishRecord[];
   auditLogs: AuditLogRecord[];
   skipRequests?: SkipRequestRecord[];
   accountSummaries: {
     product: { opening: number; allocated: number; expenses: number; balance: number; purchases: number };
     delivery: { opening: number; allocated: number; expenses: number; balance: number; purchases: number };
+    kitchen: { opening: number; allocated: number; expenses: number; balance: number; purchases: number };
     profit: { opening: number; allocated: number; manualIncome: number; expenses: number; balance: number; purchases: number };
     foodOpen: { opening: number; allocated: number; expenses: number; balance: number; purchases: number };
     foodReserve: {
@@ -425,6 +491,7 @@ export async function fetchAllTfbData(): Promise<TfbData> {
     checkRes,
     auditRes,
     skipReqRes,
+    stickerPubRes,
   ] = await Promise.all([
     supabase.from("allocation_settings").select("*").eq("id", 1).maybeSingle(),
     supabase.from("opening_balances").select("*"),
@@ -443,6 +510,11 @@ export async function fetchAllTfbData(): Promise<TfbData> {
     supabase.from("daily_checklists").select("*").order("date", { ascending: false }),
     supabase.from("audit_logs").select("*").order("id", { ascending: false }).limit(300),
     supabase.from("skip_requests").select("*").order("created_at", { ascending: false }),
+    supabase
+      .from("daily_sticker_publishes")
+      .select("*")
+      .order("publish_date", { ascending: false })
+      .limit(14),
   ]);
 
   let finalClientsRes = clientsRes;
@@ -470,6 +542,8 @@ export async function fetchAllTfbData(): Promise<TfbData> {
     ? {
         productPerBox: Number(sRow.product_per_box),
         deliveryPerBox: Number(sRow.delivery_per_box),
+        kitchenPerBox:
+          sRow.kitchen_per_box != null ? Number(sRow.kitchen_per_box) : 5,
         profitPerBox1Meal: Number(sRow.profit_per_box_1_meal),
         profitPerBox2Meals: Number(sRow.profit_per_box_2_meals),
         profitPerBox3Meals: Number(sRow.profit_per_box_3_meals),
@@ -482,6 +556,7 @@ export async function fetchAllTfbData(): Promise<TfbData> {
   const openingBalances: Record<string, number> = {
     food_open: 0,
     food_reserve: 0,
+    kitchen: 0,
     product: 0,
     delivery: 0,
     profit: 0,
@@ -515,10 +590,28 @@ export async function fetchAllTfbData(): Promise<TfbData> {
     };
   });
 
+  const catalogRow = menuOverrides.find(
+    (o) => o.day === "__catalog__" && o.meal === "__items__"
+  );
+  const catalogConfig = catalogRow
+    ? {
+        customItems: Array.isArray(catalogRow.ingredients_json)
+          ? (catalogRow.ingredients_json as MasterCatalogItem[])
+          : [],
+        deletedNames: Array.isArray((catalogRow.macros_json as any)?.deletedNames)
+          ? ((catalogRow.macros_json as any).deletedNames as string[])
+          : [],
+      }
+    : undefined;
+
   const enquiries: EnquiryRecord[] = (enqRes.data || []).map((e: any) => ({
     ...e,
     avg_food_per_box: Number(e.avg_food_per_box),
     product_cost_per_box: Number(e.product_cost_per_box),
+    kitchen_cost_per_box:
+      e.kitchen_cost_per_box != null
+        ? Number(e.kitchen_cost_per_box)
+        : Number(e.custom_meal_targets?.kitchenPerBox ?? 5),
     profit_per_box: Number(e.profit_per_box),
     delivery_cost_per_box: Number(e.delivery_cost_per_box),
     discount_value: Number(e.discount_value),
@@ -535,6 +628,10 @@ export async function fetchAllTfbData(): Promise<TfbData> {
     package_amount: Number(s.package_amount),
     product_rate: Number(s.product_rate),
     delivery_rate: Number(s.delivery_rate),
+    kitchen_rate:
+      s.kitchen_rate != null
+        ? Number(s.kitchen_rate)
+        : Number(s.target_macros?.kitchenRate ?? 5),
     profit_rate: Number(s.profit_rate),
   }));
   const mealLogs: MealLogRecord[] = logsRes.data || [];
@@ -552,6 +649,7 @@ export async function fetchAllTfbData(): Promise<TfbData> {
     ...a,
     product_amount: Number(a.product_amount),
     delivery_amount: Number(a.delivery_amount),
+    kitchen_amount: Number(a.kitchen_amount ?? 0),
     profit_amount: Number(a.profit_amount),
     food_total_amount: Number(a.food_total_amount),
     food_open_amount: Number(a.food_open_amount),
@@ -572,13 +670,99 @@ export async function fetchAllTfbData(): Promise<TfbData> {
     received_amount: Number(m.received_amount),
   }));
   const dailyChecklists: DailyChecklistRecord[] = checkRes.data || [];
-  const auditLogs: AuditLogRecord[] = auditRes.data || [];
-  const skipRequests: SkipRequestRecord[] = skipReqRes.error
+  const dailyStickerPublishes: DailyStickerPublishRecord[] = stickerPubRes.error
+    ? dailyChecklists
+        .filter((c) => Boolean(c.report_snapshot?.stickerPublishes))
+        .map((c) => {
+          const sp = c.report_snapshot?.stickerPublishes;
+          return {
+            publish_date: c.date.slice(0, 10),
+            breakfast: sp?.breakfast ?? { status: "hidden", published: false },
+            lunch: sp?.lunch ?? { status: "hidden", published: false },
+            dinner: sp?.dinner ?? { status: "hidden", published: false },
+          };
+        })
+    : (stickerPubRes.data || []).map((row: any) => ({
+        publish_date: String(row.publish_date).slice(0, 10),
+        breakfast: {
+          status: (row.breakfast_status || "hidden") as StickerSlotStatus,
+          published: Boolean(row.breakfast_published),
+        },
+        lunch: {
+          status: (row.lunch_status || "hidden") as StickerSlotStatus,
+          published: Boolean(row.lunch_published),
+        },
+        dinner: {
+          status: (row.dinner_status || "hidden") as StickerSlotStatus,
+          published: Boolean(row.dinner_published),
+        },
+        updated_at: row.updated_at,
+      }));
+  let auditLogs: AuditLogRecord[] = auditRes.data || [];
+  let skipRequests: SkipRequestRecord[] = skipReqRes.error
     ? []
     : ((skipReqRes.data || []) as SkipRequestRecord[]);
 
   // Auto-Expire Check (24h–72h grace period without upgrade -> move client to inactive)
   await runAutoExpireCheck(clients, subscriptions, settings.autoExpireHours);
+
+  // 24-Hour Auto-Approve sweep for unconfirmed admin-initiated skips
+  const autoApprovedCount = await runAutoApproveExpiredAdminSkips(
+    clients,
+    subscriptions,
+    mealLogs,
+    skipRequests
+  );
+  if (autoApprovedCount > 0) {
+    const [freshSubRes, freshLogRes, freshSkipRes, freshAuditRes] =
+      await Promise.all([
+        supabase
+          .from("subscriptions")
+          .select("*")
+          .order("created_at", { ascending: false }),
+        supabase
+          .from("meal_logs")
+          .select("*")
+          .order("log_date", { ascending: true }),
+        supabase
+          .from("skip_requests")
+          .select("*")
+          .order("created_at", { ascending: false }),
+        supabase
+          .from("audit_logs")
+          .select("*")
+          .order("id", { ascending: false })
+          .limit(300),
+      ]);
+    if (freshSubRes.data) {
+      subscriptions.splice(
+        0,
+        subscriptions.length,
+        ...((freshSubRes.data as any[]) || []).map((s: any) => ({
+          ...s,
+          package_amount: Number(s.package_amount),
+          product_rate: Number(s.product_rate),
+          delivery_rate: Number(s.delivery_rate),
+          kitchen_rate:
+            s.kitchen_rate != null
+              ? Number(s.kitchen_rate)
+              : Number(s.target_macros?.kitchenRate ?? settings.kitchenPerBox ?? 5),
+          profit_rate: Number(s.profit_rate),
+          meals: s.meals || [],
+          scaled_menu: s.scaled_menu || [],
+        }))
+      );
+    }
+    if (freshLogRes.data) {
+      mealLogs.splice(0, mealLogs.length, ...((freshLogRes.data as MealLogRecord[]) || []));
+    }
+    if (freshSkipRes.data) {
+      skipRequests = freshSkipRes.data as SkipRequestRecord[];
+    }
+    if (freshAuditRes.data) {
+      auditLogs = freshAuditRes.data as AuditLogRecord[];
+    }
+  }
 
   const accountSummaries = computeAccountSummaries({
     openingBalances,
@@ -596,6 +780,7 @@ export async function fetchAllTfbData(): Promise<TfbData> {
       cost_per_unit: Number(f.cost_per_unit),
     })),
     masterMenu,
+    catalogConfig,
     enquiries,
     clients,
     subscriptions,
@@ -607,6 +792,7 @@ export async function fetchAllTfbData(): Promise<TfbData> {
     expenses,
     manualIncome,
     dailyChecklists,
+    dailyStickerPublishes,
     auditLogs,
     skipRequests,
     accountSummaries,
@@ -694,6 +880,10 @@ export function computeAccountSummaries(params: {
   const delAlloc = sum(activeAllocs, (a) => a.delivery_amount);
   const delExp = sum(delExps, (e) => e.amount);
 
+  const kitExps = activeExps.filter((e) => e.account === "kitchen");
+  const kitAlloc = sum(activeAllocs, (a) => Number(a.kitchen_amount ?? 0));
+  const kitExp = sum(kitExps, (e) => e.amount);
+
   const profExps = activeExps.filter((e) => e.account === "profit");
   const profAlloc = sum(activeAllocs, (a) => a.profit_amount);
   const manualInc = sum(activeManualRec, (m) => m.received_amount);
@@ -727,6 +917,13 @@ export function computeAccountSummaries(params: {
       expenses: delExp,
       balance: round2((o.delivery ?? 0) + delAlloc - delExp),
       purchases: delExps.length,
+    },
+    kitchen: {
+      opening: o.kitchen ?? 0,
+      allocated: kitAlloc,
+      expenses: kitExp,
+      balance: round2((o.kitchen ?? 0) + kitAlloc - kitExp),
+      purchases: kitExps.length,
     },
     profit: {
       opening: o.profit ?? 0,
@@ -800,6 +997,7 @@ export async function createEnquiry(payload: {
   scaledMenu: ScaledMeal[];
   avgFoodPerBox: number;
   productCostPerBox: number;
+  kitchenCostPerBox?: number;
   profitPerBox: number;
   deliveryCostPerBox: number;
   discountType: "none" | "percent" | "flat";
@@ -807,42 +1005,56 @@ export async function createEnquiry(payload: {
   discountAmount: number;
   finalTotalPrice: number;
 }) {
-  const { data, error } = await supabase
+  const kitchenCost = payload.kitchenCostPerBox ?? 5;
+  const baseEnqPayload = {
+    name: payload.name,
+    phone: payload.phone,
+    address: payload.address,
+    height_cm: payload.heightCm,
+    weight_kg: payload.weightKg,
+    goal: payload.goal,
+    activity: payload.activity,
+    lead_source: payload.leadSource,
+    lead_source_detail: payload.leadSourceDetail,
+    target_protein: payload.targetProtein,
+    target_carbs: payload.targetCarbs,
+    target_fat: payload.targetFat,
+    target_fiber: payload.targetFiber,
+    target_calories: payload.targetCalories,
+    split_mode: payload.splitMode,
+    custom_meal_targets: {
+      ...payload.customMealTargets,
+      kitchenPerBox: kitchenCost,
+    },
+    plan_type: payload.planType,
+    duration_days: payload.durationDays,
+    schedule: payload.schedule,
+    meals: payload.meals,
+    scaled_menu: payload.scaledMenu,
+    avg_food_per_box: payload.avgFoodPerBox,
+    product_cost_per_box: payload.productCostPerBox,
+    profit_per_box: payload.profitPerBox,
+    delivery_cost_per_box: payload.deliveryCostPerBox,
+    discount_type: payload.discountType,
+    discount_value: payload.discountValue,
+    discount_amount: payload.discountAmount,
+    final_total_price: payload.finalTotalPrice,
+    status: "quoted",
+  };
+  let { data, error } = await supabase
     .from("enquiries")
-    .insert({
-      name: payload.name,
-      phone: payload.phone,
-      address: payload.address,
-      height_cm: payload.heightCm,
-      weight_kg: payload.weightKg,
-      goal: payload.goal,
-      activity: payload.activity,
-      lead_source: payload.leadSource,
-      lead_source_detail: payload.leadSourceDetail,
-      target_protein: payload.targetProtein,
-      target_carbs: payload.targetCarbs,
-      target_fat: payload.targetFat,
-      target_fiber: payload.targetFiber,
-      target_calories: payload.targetCalories,
-      split_mode: payload.splitMode,
-      custom_meal_targets: payload.customMealTargets,
-      plan_type: payload.planType,
-      duration_days: payload.durationDays,
-      schedule: payload.schedule,
-      meals: payload.meals,
-      scaled_menu: payload.scaledMenu,
-      avg_food_per_box: payload.avgFoodPerBox,
-      product_cost_per_box: payload.productCostPerBox,
-      profit_per_box: payload.profitPerBox,
-      delivery_cost_per_box: payload.deliveryCostPerBox,
-      discount_type: payload.discountType,
-      discount_value: payload.discountValue,
-      discount_amount: payload.discountAmount,
-      final_total_price: payload.finalTotalPrice,
-      status: "quoted",
-    })
+    .insert({ ...baseEnqPayload, kitchen_cost_per_box: kitchenCost })
     .select()
     .single();
+  if (error && /kitchen_cost_per_box|PGRST204/i.test(error.message || "")) {
+    const retry = await supabase
+      .from("enquiries")
+      .insert(baseEnqPayload)
+      .select()
+      .single();
+    data = retry.data;
+    error = retry.error;
+  }
   if (error) throw error;
   await logAudit(
     null,
@@ -871,10 +1083,12 @@ export async function convertEnquiryToClient(params: {
   dueDate: string | null;
   productRate: number;
   deliveryRate: number;
+  kitchenRate?: number;
   profitRate: number;
   customAllocation?: CustomAllocationOverride | null;
   totalBoxesOverride?: number;
   notes?: string;
+  mealPaymentPlan?: MealSlotPayMap;
 }) {
   const { enquiry: enq, settings } = params;
   const endDate = computeEndDate(params.startDate, params.durationDays, params.schedule);
@@ -910,46 +1124,64 @@ export async function convertEnquiryToClient(params: {
   }
   if (cErr) throw cErr;
 
-  const { data: sub, error: sErr } = await supabase
+  const kitchenRate =
+    params.kitchenRate ??
+    enq.kitchen_cost_per_box ??
+    enq.custom_meal_targets?.kitchenPerBox ??
+    settings.kitchenPerBox ??
+    5;
+  const baseSubPayload = {
+    client_id: client.id,
+    type: params.planType,
+    goal: enq.goal,
+    meals: params.meals,
+    schedule: params.schedule,
+    start_date: params.startDate,
+    duration_days: params.durationDays,
+    base_end_date: endDate,
+    end_date: endDate,
+    status: "active",
+    target_macros: {
+      protein: enq.target_protein,
+      carbs: enq.target_carbs,
+      fat: enq.target_fat,
+      fiber: enq.target_fiber,
+      calories: enq.target_calories,
+      kitchenRate,
+      ...(enq.custom_meal_targets?.customerType
+        ? { customerType: enq.custom_meal_targets.customerType }
+        : {}),
+      ...(enq.custom_meal_targets?.proteinPerBox != null
+        ? { proteinPerBox: enq.custom_meal_targets.proteinPerBox }
+        : {}),
+      ...(params.totalBoxesOverride != null
+        ? { totalBoxes: params.totalBoxesOverride }
+        : enq.custom_meal_targets?.totalBoxes != null
+          ? { totalBoxes: enq.custom_meal_targets.totalBoxes }
+          : {}),
+      ...(params.mealPaymentPlan ? { mealPaymentPlan: params.mealPaymentPlan } : {}),
+    },
+    scaled_menu: enq.scaled_menu,
+    package_amount: params.totalAmount,
+    product_rate: params.productRate,
+    delivery_rate: params.deliveryRate,
+    profit_rate: params.profitRate,
+    notes: params.notes || "",
+  };
+  let { data: sub, error: sErr } = await supabase
     .from("subscriptions")
-    .insert({
-      client_id: client.id,
-      type: params.planType,
-      goal: enq.goal,
-      meals: params.meals,
-      schedule: params.schedule,
-      start_date: params.startDate,
-      duration_days: params.durationDays,
-      base_end_date: endDate,
-      end_date: endDate,
-      status: "active",
-      target_macros: {
-        protein: enq.target_protein,
-        carbs: enq.target_carbs,
-        fat: enq.target_fat,
-        fiber: enq.target_fiber,
-        calories: enq.target_calories,
-        ...(enq.custom_meal_targets?.customerType
-          ? { customerType: enq.custom_meal_targets.customerType }
-          : {}),
-        ...(enq.custom_meal_targets?.proteinPerBox != null
-          ? { proteinPerBox: enq.custom_meal_targets.proteinPerBox }
-          : {}),
-        ...(params.totalBoxesOverride != null
-          ? { totalBoxes: params.totalBoxesOverride }
-          : enq.custom_meal_targets?.totalBoxes != null
-            ? { totalBoxes: enq.custom_meal_targets.totalBoxes }
-            : {}),
-      },
-      scaled_menu: enq.scaled_menu,
-      package_amount: params.totalAmount,
-      product_rate: params.productRate,
-      delivery_rate: params.deliveryRate,
-      profit_rate: params.profitRate,
-      notes: params.notes || "",
-    })
+    .insert({ ...baseSubPayload, kitchen_rate: kitchenRate })
     .select()
     .single();
+  if (sErr && /kitchen_rate|PGRST204/i.test(sErr.message || "")) {
+    const retry = await supabase
+      .from("subscriptions")
+      .insert(baseSubPayload)
+      .select()
+      .single();
+    sub = retry.data;
+    sErr = retry.error;
+  }
   if (sErr) throw sErr;
 
   const balance = Math.max(0, round2(params.totalAmount - params.paidAmount));
@@ -974,7 +1206,12 @@ export async function convertEnquiryToClient(params: {
   if (pErr) throw pErr;
 
   if (params.paidAmount > 0) {
-    const { data: entry, error: eErr } = await supabase
+    const mealPaidOnly = params.mealPaymentPlan
+      ? Object.fromEntries(
+          Object.entries(params.mealPaymentPlan).map(([k, v]) => [k, v?.paid ?? 0])
+        )
+      : undefined;
+    const { error: eErr } = await supabase
       .from("payment_entries")
       .insert({
         payment_id: pay.id,
@@ -982,42 +1219,9 @@ export async function convertEnquiryToClient(params: {
         amount: params.paidAmount,
         paid_on: payDate,
         method: params.method,
-        notes: "Conversion payment",
-      })
-      .select()
-      .single();
+        notes: encodeMealPayTag(mealPaidOnly, "Conversion payment"),
+      });
     if (eErr) throw eErr;
-
-    const boxes =
-      params.totalBoxesOverride ??
-      enq.custom_meal_targets?.totalBoxes ??
-      params.durationDays * Math.max(1, dailyPlannedBoxes(params.meals));
-    const autoSplit = calculatePaymentSplit({
-      amountPaid: params.paidAmount,
-      totalBoxes: boxes,
-      productRate: params.productRate,
-      deliveryRate: params.deliveryRate,
-      profitRate: params.profitRate,
-      foodOpenPct: settings.foodOpenPct,
-      foodReservePct: settings.foodReservePct,
-    });
-    const split = resolvePaymentSplit(autoSplit, params.customAllocation);
-
-    const { error: aErr } = await supabase.from("payment_allocations").insert({
-      payment_id: pay.id,
-      payment_entry_id: entry.id,
-      txn_id: pay.txn_id,
-      boxes,
-      product_amount: split.productAmount,
-      delivery_amount: split.deliveryAmount,
-      profit_amount: split.profitAmount,
-      food_total_amount: split.foodTotalAmount,
-      food_open_amount: split.foodOpenAmount,
-      food_reserve_amount: split.foodReserveAmount,
-      allocation_date: payDate,
-      active: true,
-    });
-    if (aErr) throw aErr;
   }
 
   await supabase
@@ -1066,10 +1270,13 @@ export async function createDirectClient(params: {
   dueDate: string | null;
   productRate: number;
   deliveryRate: number;
+  kitchenRate?: number;
   profitRate: number;
   customAllocation?: CustomAllocationOverride | null;
   notes?: string;
+  mealPaymentPlan?: MealSlotPayMap;
 }) {
+  const kitchenRate = params.kitchenRate ?? params.settings.kitchenPerBox ?? 5;
   const endDate = computeEndDate(
     params.startDate,
     params.durationDays,
@@ -1110,34 +1317,46 @@ export async function createDirectClient(params: {
     params.totalBoxesOverride ??
     params.durationDays * Math.max(1, dailyPlannedBoxes(params.meals));
 
-  const { data: sub, error: sErr } = await supabase
+  const baseDirectSub = {
+    client_id: client.id,
+    type: params.planType,
+    goal: params.goal,
+    meals: params.meals,
+    schedule: params.schedule,
+    start_date: params.startDate,
+    duration_days: params.durationDays,
+    base_end_date: endDate,
+    end_date: endDate,
+    status: "active",
+    target_macros: {
+      ...params.targetMacros,
+      kitchenRate,
+      customerType: params.customerType,
+      ...(params.proteinPerBox != null ? { proteinPerBox: params.proteinPerBox } : {}),
+      totalBoxes,
+      ...(params.mealPaymentPlan ? { mealPaymentPlan: params.mealPaymentPlan } : {}),
+    },
+    scaled_menu: params.scaledMenu,
+    package_amount: params.totalAmount,
+    product_rate: params.productRate,
+    delivery_rate: params.deliveryRate,
+    profit_rate: params.profitRate,
+    notes: params.notes || "",
+  };
+  let { data: sub, error: sErr } = await supabase
     .from("subscriptions")
-    .insert({
-      client_id: client.id,
-      type: params.planType,
-      goal: params.goal,
-      meals: params.meals,
-      schedule: params.schedule,
-      start_date: params.startDate,
-      duration_days: params.durationDays,
-      base_end_date: endDate,
-      end_date: endDate,
-      status: "active",
-      target_macros: {
-        ...params.targetMacros,
-        customerType: params.customerType,
-        ...(params.proteinPerBox != null ? { proteinPerBox: params.proteinPerBox } : {}),
-        totalBoxes,
-      },
-      scaled_menu: params.scaledMenu,
-      package_amount: params.totalAmount,
-      product_rate: params.productRate,
-      delivery_rate: params.deliveryRate,
-      profit_rate: params.profitRate,
-      notes: params.notes || "",
-    })
+    .insert({ ...baseDirectSub, kitchen_rate: kitchenRate })
     .select()
     .single();
+  if (sErr && /kitchen_rate|PGRST204/i.test(sErr.message || "")) {
+    const retry = await supabase
+      .from("subscriptions")
+      .insert(baseDirectSub)
+      .select()
+      .single();
+    sub = retry.data;
+    sErr = retry.error;
+  }
   if (sErr) throw sErr;
 
   const balance = Math.max(0, round2(params.totalAmount - params.paidAmount));
@@ -1162,7 +1381,12 @@ export async function createDirectClient(params: {
   if (pErr) throw pErr;
 
   if (params.paidAmount > 0) {
-    const { data: entry, error: eErr } = await supabase
+    const mealPaidOnly = params.mealPaymentPlan
+      ? Object.fromEntries(
+          Object.entries(params.mealPaymentPlan).map(([k, v]) => [k, v?.paid ?? 0])
+        )
+      : undefined;
+    const { error: eErr } = await supabase
       .from("payment_entries")
       .insert({
         payment_id: pay.id,
@@ -1170,38 +1394,9 @@ export async function createDirectClient(params: {
         amount: params.paidAmount,
         paid_on: payDate,
         method: params.method,
-        notes: "Direct client initial payment",
-      })
-      .select()
-      .single();
+        notes: encodeMealPayTag(mealPaidOnly, "Direct client initial payment"),
+      });
     if (eErr) throw eErr;
-
-    const autoSplit = calculatePaymentSplit({
-      amountPaid: params.paidAmount,
-      totalBoxes,
-      productRate: params.productRate,
-      deliveryRate: params.deliveryRate,
-      profitRate: params.profitRate,
-      foodOpenPct: params.settings.foodOpenPct,
-      foodReservePct: params.settings.foodReservePct,
-    });
-    const split = resolvePaymentSplit(autoSplit, params.customAllocation);
-
-    const { error: aErr } = await supabase.from("payment_allocations").insert({
-      payment_id: pay.id,
-      payment_entry_id: entry.id,
-      txn_id: pay.txn_id,
-      boxes: totalBoxes,
-      product_amount: split.productAmount,
-      delivery_amount: split.deliveryAmount,
-      profit_amount: split.profitAmount,
-      food_total_amount: split.foodTotalAmount,
-      food_open_amount: split.foodOpenAmount,
-      food_reserve_amount: split.foodReserveAmount,
-      allocation_date: payDate,
-      active: true,
-    });
-    if (aErr) throw aErr;
   }
 
   await logAudit(
@@ -1221,55 +1416,112 @@ export async function upgradeOrRenewSubscription(params: {
   client: ClientRecord;
   oldSub: SubscriptionRecord;
   mode: "convert" | "renew" | "upgrade";
+  planType?: "trial" | "package";
+  goal?: string;
+  dietPreference?: string;
   settings: AllocationSettings;
   meals: MealSlot[];
   schedule: Schedule;
   durationDays: number;
   startDate: string;
+  scaledMenu?: ScaledMeal[];
+  productRate?: number;
+  deliveryRate?: number;
+  kitchenRate?: number;
+  profitRate?: number;
+  totalBoxesOverride?: number;
+  notes?: string;
   totalAmount: number;
   paidAmount: number;
   method: string;
   dueDate: string | null;
   customAllocation?: CustomAllocationOverride | null;
+  mealPaymentPlan?: MealSlotPayMap;
 }) {
   const { client, oldSub, mode, settings } = params;
+  const planType = params.planType ?? "package";
   const endDate = computeEndDate(params.startDate, params.durationDays, params.schedule);
 
-  if (mode === "convert") {
-    await supabase
-      .from("subscriptions")
-      .update({ status: "converted" })
-      .eq("id", oldSub.id);
-  }
-  await supabase.from("clients").update({ status: "active" }).eq("id", client.id);
-
-  const productRate = settings.productPerBox;
-  const deliveryRate = settings.deliveryPerBox;
-  const profitRate = defaultProfitPerBox(params.meals.length, settings);
-
-  const { data: sub, error: sErr } = await supabase
+  // Mark superseded subscription as converted so only the new upgraded plan stays active
+  await supabase
     .from("subscriptions")
-    .insert({
-      client_id: client.id,
-      type: "package",
-      goal: oldSub.goal,
-      meals: params.meals,
-      schedule: params.schedule,
-      start_date: params.startDate,
-      duration_days: params.durationDays,
-      base_end_date: endDate,
-      end_date: endDate,
-      status: "active",
-      converted_from: mode === "convert" ? oldSub.id : null,
-      target_macros: oldSub.target_macros,
-      scaled_menu: oldSub.scaled_menu,
-      package_amount: params.totalAmount,
-      product_rate: productRate,
-      delivery_rate: deliveryRate,
-      profit_rate: profitRate,
+    .update({ status: "converted" })
+    .eq("id", oldSub.id);
+
+  const clientUpdate: Record<string, any> = {
+    status: "active",
+    ...(params.goal ? { goal: params.goal } : {}),
+  };
+  let { error: cuErr } = await supabase
+    .from("clients")
+    .update({
+      ...clientUpdate,
+      ...(params.dietPreference ? { diet_preference: params.dietPreference } : {}),
     })
+    .eq("id", client.id);
+  if (cuErr && /diet_preference|PGRST204/i.test(cuErr.message || "")) {
+    const retry = await supabase
+      .from("clients")
+      .update(clientUpdate)
+      .eq("id", client.id);
+    cuErr = retry.error;
+  }
+  if (cuErr) throw cuErr;
+
+  const productRate = params.productRate ?? oldSub.product_rate ?? settings.productPerBox;
+  const deliveryRate = params.deliveryRate ?? oldSub.delivery_rate ?? settings.deliveryPerBox;
+  const kitchenRate = params.kitchenRate ?? oldSub.kitchen_rate ?? settings.kitchenPerBox ?? 5;
+  const profitRate =
+    params.profitRate ?? defaultProfitPerBox(params.meals.length, settings);
+
+  const prevTargetMacros = { ...(oldSub.target_macros || {}) };
+  if (params.totalBoxesOverride && params.totalBoxesOverride > 0) {
+    prevTargetMacros.totalBoxes = Math.round(params.totalBoxesOverride);
+  } else if (prevTargetMacros.customerType === "box") {
+    prevTargetMacros.totalBoxes =
+      Math.max(1, params.durationDays) * Math.max(1, dailyPlannedBoxes(params.meals));
+  } else {
+    delete prevTargetMacros.totalBoxes;
+  }
+  if (params.mealPaymentPlan) {
+    prevTargetMacros.mealPaymentPlan = params.mealPaymentPlan;
+  }
+  prevTargetMacros.kitchenRate = kitchenRate;
+
+  const baseUpgradeSub = {
+    client_id: client.id,
+    type: planType,
+    goal: params.goal ?? oldSub.goal,
+    meals: params.meals,
+    schedule: params.schedule,
+    start_date: params.startDate,
+    duration_days: params.durationDays,
+    base_end_date: endDate,
+    end_date: endDate,
+    status: "active",
+    converted_from: oldSub.id,
+    target_macros: prevTargetMacros,
+    scaled_menu: params.scaledMenu ?? oldSub.scaled_menu,
+    package_amount: params.totalAmount,
+    product_rate: productRate,
+    delivery_rate: deliveryRate,
+    profit_rate: profitRate,
+    notes: params.notes ?? oldSub.notes ?? "",
+  };
+  let { data: sub, error: sErr } = await supabase
+    .from("subscriptions")
+    .insert({ ...baseUpgradeSub, kitchen_rate: kitchenRate })
     .select()
     .single();
+  if (sErr && /kitchen_rate|PGRST204/i.test(sErr.message || "")) {
+    const retry = await supabase
+      .from("subscriptions")
+      .insert(baseUpgradeSub)
+      .select()
+      .single();
+    sub = retry.data;
+    sErr = retry.error;
+  }
   if (sErr) throw sErr;
 
   const balance = Math.max(0, round2(params.totalAmount - params.paidAmount));
@@ -1279,7 +1531,7 @@ export async function upgradeOrRenewSubscription(params: {
     .insert({
       client_id: client.id,
       subscription_id: sub.id,
-      kind: "package",
+      kind: planType,
       total_amount: params.totalAmount,
       paid_amount: params.paidAmount,
       balance_amount: balance,
@@ -1287,13 +1539,19 @@ export async function upgradeOrRenewSubscription(params: {
       method: params.method,
       payment_date: payDate,
       status: "active",
+      notes: params.notes || `${mode} plan`,
     })
     .select()
     .single();
   if (pErr) throw pErr;
 
   if (params.paidAmount > 0) {
-    const { data: entry } = await supabase
+    const mealPaidOnly = params.mealPaymentPlan
+      ? Object.fromEntries(
+          Object.entries(params.mealPaymentPlan).map(([k, v]) => [k, v?.paid ?? 0])
+        )
+      : undefined;
+    const { error: eErr } = await supabase
       .from("payment_entries")
       .insert({
         payment_id: pay.id,
@@ -1301,47 +1559,21 @@ export async function upgradeOrRenewSubscription(params: {
         amount: params.paidAmount,
         paid_on: payDate,
         method: params.method,
-        notes: `${mode} payment`,
-      })
-      .select()
-      .single();
-
-    const boxes = params.durationDays * Math.max(1, params.meals.length);
-    const autoSplit = calculatePaymentSplit({
-      amountPaid: params.paidAmount,
-      totalBoxes: boxes,
-      productRate,
-      deliveryRate,
-      profitRate,
-      foodOpenPct: settings.foodOpenPct,
-      foodReservePct: settings.foodReservePct,
-    });
-    const split = resolvePaymentSplit(autoSplit, params.customAllocation);
-
-    await supabase.from("payment_allocations").insert({
-      payment_id: pay.id,
-      payment_entry_id: entry?.id ?? null,
-      txn_id: pay.txn_id,
-      boxes,
-      product_amount: split.productAmount,
-      delivery_amount: split.deliveryAmount,
-      profit_amount: split.profitAmount,
-      food_total_amount: split.foodTotalAmount,
-      food_open_amount: split.foodOpenAmount,
-      food_reserve_amount: split.foodReserveAmount,
-      allocation_date: payDate,
-      active: true,
-    });
+        notes: encodeMealPayTag(mealPaidOnly, `${mode} payment`),
+      });
+    if (eErr) throw eErr;
   }
 
   await logAudit(
     client.id,
     client.code,
     "Sales",
-    mode === "convert" ? "Converted to Package" : "Upgraded / Renewed Package",
+    mode === "convert"
+      ? `Converted to ${planType === "trial" ? "Trial" : "Package"}`
+      : `Upgraded / Renewed (${planType === "trial" ? "Trial" : "Package"})`,
     "subscription",
     sub.id,
-    `${params.durationDays}d · Paid ₹${params.paidAmount}/₹${params.totalAmount}`
+    `${params.durationDays}d (${params.meals.map((m) => m.meal).join(", ")}) · Paid ₹${params.paidAmount}/₹${params.totalAmount}`
   );
 }
 
@@ -1355,8 +1587,9 @@ export async function recordBalancePayment(params: {
   paidOn: string;
   method: string;
   dueDate?: string | null;
+  mealPaidNow?: MealPaidSplit;
 }) {
-  const { client, payment, sub, priorAllocs, settings, amount, paidOn, method } = params;
+  const { client, payment, sub, amount, paidOn, method } = params;
   if (amount <= 0 || amount > payment.balance_amount + 0.01) {
     throw new Error("Invalid balance amount.");
   }
@@ -1364,17 +1597,15 @@ export async function recordBalancePayment(params: {
   const newPaid = round2(payment.paid_amount + amount);
   const newBal = Math.max(0, round2(payment.total_amount - newPaid));
 
-  const { data: entry, error: eErr } = await supabase
+  const { error: eErr } = await supabase
     .from("payment_entries")
     .insert({
       payment_id: payment.id,
       amount,
       paid_on: paidOn,
       method,
-      notes: "Balance payment",
-    })
-    .select()
-    .single();
+      notes: encodeMealPayTag(params.mealPaidNow, "Balance payment"),
+    });
   if (eErr) throw eErr;
 
   await supabase
@@ -1386,39 +1617,26 @@ export async function recordBalancePayment(params: {
     })
     .eq("id", payment.id);
 
-  if (sub) {
-    const priorProd = priorAllocs.reduce((s, a) => s + a.product_amount, 0);
-    const priorDel = priorAllocs.reduce((s, a) => s + a.delivery_amount, 0);
-    const priorProf = priorAllocs.reduce((s, a) => s + a.profit_amount, 0);
-    const boxes = sub.duration_days * Math.max(1, sub.meals.length);
-
-    const split = calculatePaymentSplit({
-      amountPaid: amount,
-      totalBoxes: boxes,
-      productRate: sub.product_rate,
-      deliveryRate: sub.delivery_rate,
-      profitRate: sub.profit_rate,
-      foodOpenPct: settings.foodOpenPct,
-      foodReservePct: settings.foodReservePct,
-      priorProductAllocated: priorProd,
-      priorDeliveryAllocated: priorDel,
-      priorProfitAllocated: priorProf,
-    });
-
-    await supabase.from("payment_allocations").insert({
-      payment_id: payment.id,
-      payment_entry_id: entry.id,
-      txn_id: entry.txn_id,
-      boxes,
-      product_amount: split.productAmount,
-      delivery_amount: split.deliveryAmount,
-      profit_amount: split.profitAmount,
-      food_total_amount: split.foodTotalAmount,
-      food_open_amount: split.foodOpenAmount,
-      food_reserve_amount: split.foodReserveAmount,
-      allocation_date: paidOn,
-      active: true,
-    });
+  if (sub && params.mealPaidNow) {
+    const existingPlan = (sub.target_macros?.mealPaymentPlan || {}) as MealSlotPayMap;
+    const nextPlan: MealSlotPayMap = { ...existingPlan };
+    for (const sl of sub.meals || []) {
+      const prev = nextPlan[sl.meal] ?? { total: 0, paid: 0 };
+      const added = Math.max(0, Number(params.mealPaidNow[sl.meal] ?? 0));
+      nextPlan[sl.meal] = {
+        total: Number(prev.total ?? 0),
+        paid: round2(Number(prev.paid ?? 0) + added),
+      };
+    }
+    await supabase
+      .from("subscriptions")
+      .update({
+        target_macros: {
+          ...(sub.target_macros || {}),
+          mealPaymentPlan: nextPlan,
+        },
+      })
+      .eq("id", sub.id);
   }
 
   await logAudit(
@@ -1822,12 +2040,18 @@ export async function addExpense(params: {
 }) {
   if (params.amount <= 0) throw new Error("Amount must be greater than 0.");
 
-  if (params.account === "product" || params.account === "profit") {
+  if (
+    params.account === "product" ||
+    params.account === "profit" ||
+    params.account === "kitchen"
+  ) {
     const avail = Math.max(
       0,
       params.account === "product"
         ? params.data.accountSummaries.product.balance
-        : params.data.accountSummaries.profit.balance
+        : params.account === "kitchen"
+          ? params.data.accountSummaries.kitchen.balance
+          : params.data.accountSummaries.profit.balance
     );
     if (params.amount > avail + 0.01) {
       throw new Error("Insufficient balance. Cannot add this expense.");
@@ -1862,7 +2086,17 @@ export async function addExpense(params: {
     })
     .select()
     .single();
-  if (error) throw error;
+  if (error) {
+    if (
+      params.account === "kitchen" &&
+      /account_expenses_account_check|check constraint/i.test(error.message || "")
+    ) {
+      throw new Error(
+        "Run supabase/migrations/0003_kitchen_finance_account.sql in Supabase SQL Editor to enable Kitchen expenses."
+      );
+    }
+    throw error;
+  }
 
   await logAudit(
     null,
@@ -1899,12 +2133,18 @@ export async function updateExpense(params: {
   usesReserve: boolean;
 }) {
   const { expense } = params;
-  if (expense.account === "product" || expense.account === "profit") {
+  if (
+    expense.account === "product" ||
+    expense.account === "profit" ||
+    expense.account === "kitchen"
+  ) {
     const avail = Math.max(
       0,
       expense.account === "product"
         ? params.data.accountSummaries.product.balance
-        : params.data.accountSummaries.profit.balance
+        : expense.account === "kitchen"
+          ? params.data.accountSummaries.kitchen.balance
+          : params.data.accountSummaries.profit.balance
     );
     if (params.amount > round2(avail + expense.amount) + 0.01) {
       throw new Error("Insufficient balance. Cannot add this expense.");
@@ -2041,28 +2281,45 @@ export async function saveAllocationSettingsAndBalances(params: {
   openingBalances: Record<string, number>;
 }) {
   const { settings, openingBalances } = params;
-  const { error: sErr } = await supabase
-    .from("allocation_settings")
-    .upsert({
-      id: 1,
-      product_per_box: settings.productPerBox,
-      delivery_per_box: settings.deliveryPerBox,
-      profit_per_box_1_meal: settings.profitPerBox1Meal,
-      profit_per_box_2_meals: settings.profitPerBox2Meals,
-      profit_per_box_3_meals: settings.profitPerBox3Meals,
-      food_open_pct: settings.foodOpenPct,
-      food_reserve_pct: settings.foodReservePct,
-      auto_expire_hours: settings.autoExpireHours,
-      updated_at: new Date().toISOString(),
-    });
+  const settingsPayload = {
+    id: 1,
+    product_per_box: settings.productPerBox,
+    delivery_per_box: settings.deliveryPerBox,
+    kitchen_per_box: settings.kitchenPerBox ?? 5,
+    profit_per_box_1_meal: settings.profitPerBox1Meal,
+    profit_per_box_2_meals: settings.profitPerBox2Meals,
+    profit_per_box_3_meals: settings.profitPerBox3Meals,
+    food_open_pct: settings.foodOpenPct,
+    food_reserve_pct: settings.foodReservePct,
+    auto_expire_hours: settings.autoExpireHours,
+    updated_at: new Date().toISOString(),
+  };
+  let { error: sErr } = await supabase.from("allocation_settings").upsert(settingsPayload);
+  if (sErr && /kitchen_per_box|PGRST204/i.test(sErr.message || "")) {
+    const { kitchen_per_box: _omit, ...fallbackSettings } = settingsPayload;
+    const retry = await supabase.from("allocation_settings").upsert(fallbackSettings);
+    sErr = retry.error;
+  }
   if (sErr) throw sErr;
 
   for (const [account, amount] of Object.entries(openingBalances)) {
-    await supabase.from("opening_balances").upsert({
+    const numericAmt = Number(amount || 0);
+    const { error: obErr } = await supabase.from("opening_balances").upsert({
       account,
-      amount: Number(amount || 0),
+      amount: numericAmt,
       updated_at: new Date().toISOString(),
     });
+    if (obErr) {
+      if (account === "kitchen" && numericAmt === 0) {
+        continue;
+      }
+      if (account === "kitchen") {
+        throw new Error(
+          "Run supabase/migrations/0003_kitchen_finance_account.sql in Supabase SQL Editor to save a Kitchen opening balance."
+        );
+      }
+      throw obErr;
+    }
   }
 
   await logAudit(null, null, "Admin", "Updated Settings & Opening Balances", "settings", "1", `70/30: ${settings.foodOpenPct}/${settings.foodReservePct}`);
@@ -2155,6 +2412,7 @@ export async function updateEnquiry(params: {
   scaledMenu: ScaledMeal[];
   avgFoodPerBox: number;
   productCostPerBox: number;
+  kitchenCostPerBox?: number;
   profitPerBox: number;
   deliveryCostPerBox: number;
   discountType: "none" | "percent" | "flat";
@@ -2162,40 +2420,54 @@ export async function updateEnquiry(params: {
   discountAmount: number;
   finalTotalPrice: number;
 }) {
-  const { error } = await supabase
+  const customTargets = {
+    ...(params.customMealTargets || {}),
+    kitchenPerBox: params.kitchenCostPerBox ?? 5,
+  };
+  const enquiryPayload = {
+    name: params.name,
+    phone: params.phone,
+    address: params.address,
+    height_cm: params.heightCm,
+    weight_kg: params.weightKg,
+    goal: params.goal,
+    activity: params.activity,
+    lead_source: params.leadSource,
+    lead_source_detail: params.leadSourceDetail,
+    target_protein: params.targetProtein,
+    target_carbs: params.targetCarbs,
+    target_fat: params.targetFat,
+    target_fiber: params.targetFiber,
+    target_calories: params.targetCalories,
+    split_mode: params.splitMode,
+    custom_meal_targets: customTargets,
+    plan_type: params.planType,
+    duration_days: params.durationDays,
+    schedule: params.schedule,
+    meals: params.meals,
+    scaled_menu: params.scaledMenu,
+    avg_food_per_box: params.avgFoodPerBox,
+    product_cost_per_box: params.productCostPerBox,
+    kitchen_cost_per_box: params.kitchenCostPerBox ?? 5,
+    profit_per_box: params.profitPerBox,
+    delivery_cost_per_box: params.deliveryCostPerBox,
+    discount_type: params.discountType,
+    discount_value: params.discountValue,
+    discount_amount: params.discountAmount,
+    final_total_price: params.finalTotalPrice,
+  };
+  let { error } = await supabase
     .from("enquiries")
-    .update({
-      name: params.name,
-      phone: params.phone,
-      address: params.address,
-      height_cm: params.heightCm,
-      weight_kg: params.weightKg,
-      goal: params.goal,
-      activity: params.activity,
-      lead_source: params.leadSource,
-      lead_source_detail: params.leadSourceDetail,
-      target_protein: params.targetProtein,
-      target_carbs: params.targetCarbs,
-      target_fat: params.targetFat,
-      target_fiber: params.targetFiber,
-      target_calories: params.targetCalories,
-      split_mode: params.splitMode,
-      custom_meal_targets: params.customMealTargets,
-      plan_type: params.planType,
-      duration_days: params.durationDays,
-      schedule: params.schedule,
-      meals: params.meals,
-      scaled_menu: params.scaledMenu,
-      avg_food_per_box: params.avgFoodPerBox,
-      product_cost_per_box: params.productCostPerBox,
-      profit_per_box: params.profitPerBox,
-      delivery_cost_per_box: params.deliveryCostPerBox,
-      discount_type: params.discountType,
-      discount_value: params.discountValue,
-      discount_amount: params.discountAmount,
-      final_total_price: params.finalTotalPrice,
-    })
+    .update(enquiryPayload)
     .eq("id", params.enquiryId);
+  if (error && /kitchen_cost_per_box|PGRST204/i.test(error.message || "")) {
+    const { kitchen_cost_per_box: _omit, ...fallbackPayload } = enquiryPayload;
+    const retry = await supabase
+      .from("enquiries")
+      .update(fallbackPayload)
+      .eq("id", params.enquiryId);
+    error = retry.error;
+  }
   if (error) throw error;
 
   await logAudit(
@@ -2236,8 +2508,10 @@ export async function updateClientPlanAndPayment(params: {
   dueDate?: string | null;
   productRate?: number;
   deliveryRate?: number;
+  kitchenRate?: number;
   profitRate?: number;
   customAllocation?: CustomAllocationOverride | null;
+  mealPaymentPlan?: MealSlotPayMap;
 }) {
   const { client, sub, payment, settings } = params;
 
@@ -2283,6 +2557,8 @@ export async function updateClientPlanAndPayment(params: {
     params.productRate ?? sub?.product_rate ?? settings.productPerBox;
   const effectiveDeliveryRate =
     params.deliveryRate ?? sub?.delivery_rate ?? settings.deliveryPerBox;
+  const effectiveKitchenRate =
+    params.kitchenRate ?? sub?.kitchen_rate ?? settings.kitchenPerBox ?? 5;
   const effectiveProfitRate =
     params.profitRate ??
     sub?.profit_rate ??
@@ -2295,23 +2571,41 @@ export async function updateClientPlanAndPayment(params: {
       effectiveSchedule
     );
     const newEnd = endWithCarry(newBaseEnd, params.logs ?? []);
-    const { error: sErr } = await supabase
+    const subUpdatePayload = {
+      goal: params.goal,
+      meals: effectiveMeals,
+      schedule: effectiveSchedule,
+      start_date: effectiveStart,
+      duration_days: effectiveDuration,
+      base_end_date: newBaseEnd,
+      end_date: newEnd,
+      package_amount: params.totalAmount ?? sub.package_amount,
+      product_rate: effectiveProductRate,
+      delivery_rate: effectiveDeliveryRate,
+      kitchen_rate: effectiveKitchenRate,
+      profit_rate: effectiveProfitRate,
+      notes: params.notes ?? sub.notes,
+      ...(params.mealPaymentPlan
+        ? {
+            target_macros: {
+              ...(sub.target_macros || {}),
+              mealPaymentPlan: params.mealPaymentPlan,
+            },
+          }
+        : {}),
+    };
+    let { error: sErr } = await supabase
       .from("subscriptions")
-      .update({
-        goal: params.goal,
-        meals: effectiveMeals,
-        schedule: effectiveSchedule,
-        start_date: effectiveStart,
-        duration_days: effectiveDuration,
-        base_end_date: newBaseEnd,
-        end_date: newEnd,
-        package_amount: params.totalAmount ?? sub.package_amount,
-        product_rate: effectiveProductRate,
-        delivery_rate: effectiveDeliveryRate,
-        profit_rate: effectiveProfitRate,
-        notes: params.notes ?? sub.notes,
-      })
+      .update(subUpdatePayload)
       .eq("id", sub.id);
+    if (sErr && /kitchen_rate|PGRST204/i.test(sErr.message || "")) {
+      const { kitchen_rate: _omit, ...fallbackSub } = subUpdatePayload;
+      const retry = await supabase
+        .from("subscriptions")
+        .update(fallbackSub)
+        .eq("id", sub.id);
+      sErr = retry.error;
+    }
     if (sErr) throw sErr;
   }
 
@@ -2385,40 +2679,66 @@ export async function updateClientPlanAndPayment(params: {
       }
     }
 
-    await supabase
+    const { data: existingActiveAllocs } = await supabase
       .from("payment_allocations")
-      .update({ active: false })
+      .select("*")
       .eq("payment_id", payment.id)
       .eq("active", true);
 
-    if (paidAmount > 0) {
-      const boxes = effectiveDuration * Math.max(1, effectiveMeals.length);
+    if (existingActiveAllocs && existingActiveAllocs.length > 0 && paidAmount > 0) {
+      await supabase
+        .from("payment_allocations")
+        .update({ active: false })
+        .eq("payment_id", payment.id)
+        .eq("active", true);
+
+      const boxes =
+        Number(sub?.target_macros?.totalBoxes) ||
+        effectiveDuration * Math.max(1, dailyPlannedBoxes(effectiveMeals));
       const autoSplit = calculatePaymentSplit({
         amountPaid: paidAmount,
         totalBoxes: boxes,
         productRate: effectiveProductRate,
         deliveryRate: effectiveDeliveryRate,
+        kitchenRate: effectiveKitchenRate,
         profitRate: effectiveProfitRate,
         foodOpenPct: settings.foodOpenPct,
         foodReservePct: settings.foodReservePct,
       });
       const split = resolvePaymentSplit(autoSplit, params.customAllocation);
 
-      const { error: aErr } = await supabase.from("payment_allocations").insert({
+      const allocPayload = {
         payment_id: payment.id,
         payment_entry_id: primaryEntryId,
         txn_id: payment.txn_id,
         boxes,
         product_amount: split.productAmount,
         delivery_amount: split.deliveryAmount,
+        kitchen_amount: split.kitchenAmount,
         profit_amount: split.profitAmount,
         food_total_amount: split.foodTotalAmount,
         food_open_amount: split.foodOpenAmount,
         food_reserve_amount: split.foodReserveAmount,
         allocation_date: payment.payment_date || todayISO(),
         active: true,
-      });
+      };
+      let { error: aErr } = await supabase
+        .from("payment_allocations")
+        .insert(allocPayload);
+      if (aErr && /kitchen_amount|PGRST204/i.test(aErr.message || "")) {
+        const { kitchen_amount: _omit, ...fallbackAlloc } = allocPayload;
+        const retry = await supabase
+          .from("payment_allocations")
+          .insert(fallbackAlloc);
+        aErr = retry.error;
+      }
       if (aErr) throw aErr;
+    } else if (paidAmount <= 0) {
+      await supabase
+        .from("payment_allocations")
+        .update({ active: false })
+        .eq("payment_id", payment.id)
+        .eq("active", true);
     }
   }
 
@@ -2485,7 +2805,7 @@ export function parsePaymentEntryNotes(
   notes: string,
   fallbackSlot: string
 ): { mealSlot: string; cleanNotes: string } {
-  const raw = (notes || "").trim();
+  const raw = extractMealPayFromNotes(notes || "").cleanNotes;
   const match = raw.match(MEAL_SLOT_TAG_RE);
   if (!match) {
     return { mealSlot: fallbackSlot, cleanNotes: raw };
@@ -2568,19 +2888,45 @@ async function recalculatePaymentAndAllocations(params: {
     .eq("id", payment.id);
   if (pErr) throw pErr;
 
+  const { data: priorActiveAllocs } = await supabase
+    .from("payment_allocations")
+    .select("*")
+    .eq("payment_id", payment.id)
+    .eq("active", true);
+
+  const convertedEntryIds = new Set(
+    (priorActiveAllocs || [])
+      .map((a: any) => a.payment_entry_id)
+      .filter((id): id is string => Boolean(id))
+  );
+  const legacyConvertedCount = (priorActiveAllocs || []).filter(
+    (a: any) => !a.payment_entry_id
+  ).length;
+
   await supabase
     .from("payment_allocations")
     .update({ active: false })
     .eq("payment_id", payment.id)
     .eq("active", true);
 
-  if (sub && entries.length > 0) {
-    const boxes = sub.duration_days * Math.max(1, sub.meals.length);
+  if (sub && entries.length > 0 && (convertedEntryIds.size > 0 || legacyConvertedCount > 0)) {
+    const storedTotal = Number(sub.target_macros?.totalBoxes);
+    const boxes =
+      Number.isFinite(storedTotal) && storedTotal > 0
+        ? Math.round(storedTotal)
+        : sub.duration_days * Math.max(1, dailyPlannedBoxes(sub.meals));
+    const kitchenRate = sub.kitchen_rate ?? settings.kitchenPerBox ?? 5;
     let runProd = 0;
     let runDel = 0;
+    let runKit = 0;
     let runProf = 0;
 
-    for (const entry of entries) {
+    for (let idx = 0; idx < entries.length; idx++) {
+      const entry = entries[idx];
+      const wasConverted =
+        convertedEntryIds.has(entry.id) ||
+        (legacyConvertedCount > 0 && idx < legacyConvertedCount);
+      if (!wasConverted) continue;
       const amt = Number(entry.amount || 0);
       if (amt <= 0) continue;
       const split = calculatePaymentSplit({
@@ -2588,31 +2934,45 @@ async function recalculatePaymentAndAllocations(params: {
         totalBoxes: boxes,
         productRate: sub.product_rate,
         deliveryRate: sub.delivery_rate,
+        kitchenRate,
         profitRate: sub.profit_rate,
         foodOpenPct: settings.foodOpenPct,
         foodReservePct: settings.foodReservePct,
         priorProductAllocated: runProd,
         priorDeliveryAllocated: runDel,
+        priorKitchenAllocated: runKit,
         priorProfitAllocated: runProf,
       });
       runProd = round2(runProd + split.productAmount);
       runDel = round2(runDel + split.deliveryAmount);
+      runKit = round2(runKit + split.kitchenAmount);
       runProf = round2(runProf + split.profitAmount);
 
-      const { error: aErr } = await supabase.from("payment_allocations").insert({
+      const allocPayload = {
         payment_id: payment.id,
         payment_entry_id: entry.id,
         txn_id: entry.txn_id,
         boxes,
         product_amount: split.productAmount,
         delivery_amount: split.deliveryAmount,
+        kitchen_amount: split.kitchenAmount,
         profit_amount: split.profitAmount,
         food_total_amount: split.foodTotalAmount,
         food_open_amount: split.foodOpenAmount,
         food_reserve_amount: split.foodReserveAmount,
         allocation_date: entry.paid_on,
         active: true,
-      });
+      };
+      let { error: aErr } = await supabase
+        .from("payment_allocations")
+        .insert(allocPayload);
+      if (aErr && /kitchen_amount|PGRST204/i.test(aErr.message || "")) {
+        const { kitchen_amount: _omit, ...fallbackAlloc } = allocPayload;
+        const retry = await supabase
+          .from("payment_allocations")
+          .insert(fallbackAlloc);
+        aErr = retry.error;
+      }
       if (aErr) throw aErr;
     }
   }
@@ -2906,6 +3266,216 @@ export async function adminInitiateSkipRequest(params: {
   return data as SkipRequestRecord;
 }
 
+export const SKIP_AUTO_APPROVE_HOURS = 24;
+
+export function isSkipAutoApproveDue(
+  req: Pick<SkipRequestRecord, "initiated_by" | "status" | "created_at">,
+  nowMs: number = Date.now()
+): boolean {
+  if (req.initiated_by !== "admin" || req.status !== "pending_client") {
+    return false;
+  }
+  const createdMs = Date.parse(req.created_at);
+  if (!Number.isFinite(createdMs)) return false;
+  return nowMs - createdMs >= SKIP_AUTO_APPROVE_HOURS * 60 * 60 * 1000;
+}
+
+export function getSkipDisplayStatus(
+  req: Pick<SkipRequestRecord, "initiated_by" | "status" | "created_at" | "admin_note">,
+  nowMs: number = Date.now()
+): {
+  statusKey:
+    | "pending_confirmation"
+    | "pending_admin"
+    | "confirmed"
+    | "auto_approved"
+    | "reverted";
+  label: string;
+  variant: "amber" | "green" | "blue" | "red" | "neutral";
+} {
+  if (req.status === "reverted") {
+    return {
+      statusKey: "reverted",
+      label: "Reverted / Cancelled",
+      variant: "red",
+    };
+  }
+  if (req.status === "rejected") {
+    if (/revert|cancel/i.test(req.admin_note || "")) {
+      return {
+        statusKey: "reverted",
+        label: "Reverted / Cancelled",
+        variant: "red",
+      };
+    }
+    return {
+      statusKey: "reverted",
+      label: "Reverted / Cancelled",
+      variant: "red",
+    };
+  }
+  if (req.status === "auto_approved") {
+    return {
+      statusKey: "auto_approved",
+      label: "Auto-Approved",
+      variant: "blue",
+    };
+  }
+  if (req.status === "confirmed") {
+    if (/auto.?approved/i.test(req.admin_note || "")) {
+      return {
+        statusKey: "auto_approved",
+        label: "Auto-Approved",
+        variant: "blue",
+      };
+    }
+    return {
+      statusKey: "confirmed",
+      label: "Confirmed",
+      variant: "green",
+    };
+  }
+  if (req.status === "pending_client") {
+    if (isSkipAutoApproveDue(req, nowMs)) {
+      return {
+        statusKey: "auto_approved",
+        label: "Auto-Approved",
+        variant: "blue",
+      };
+    }
+    return {
+      statusKey: "pending_confirmation",
+      label: "Pending Confirmation",
+      variant: "amber",
+    };
+  }
+  return {
+    statusKey: "pending_admin",
+    label: "Pending Confirmation",
+    variant: "amber",
+  };
+}
+
+async function runAutoApproveExpiredAdminSkips(
+  clients: ClientRecord[],
+  subscriptions: SubscriptionRecord[],
+  mealLogs: MealLogRecord[],
+  skipRequests: SkipRequestRecord[]
+): Promise<number> {
+  const due = skipRequests.filter((sr) => isSkipAutoApproveDue(sr));
+  if (due.length === 0) return 0;
+
+  try {
+    const rpcRes = await supabase.rpc("admin_auto_approve_expired_skips");
+    if (!rpcRes.error && typeof rpcRes.data === "number") {
+      return rpcRes.data;
+    }
+  } catch {
+    // Fallback to client-side update if migration 0005 RPC is not yet installed
+  }
+
+  let updated = 0;
+  for (const sr of due) {
+    const client = clients.find((c) => c.id === sr.client_id);
+    const sub = subscriptions.find((s) => s.id === sr.subscription_id);
+    const nextNote = sr.admin_note?.trim()
+      ? `${sr.admin_note.trim()} · Auto-Approved after 24h`
+      : "Auto-Approved after 24h";
+    const nowIso = new Date().toISOString();
+
+    let { error } = await supabase
+      .from("skip_requests")
+      .update({
+        status: "auto_approved",
+        admin_note: nextNote,
+        updated_at: nowIso,
+        resolved_at: nowIso,
+      })
+      .eq("id", sr.id);
+    if (error && /check constraint|violates|status/i.test(error.message || "")) {
+      const retry = await supabase
+        .from("skip_requests")
+        .update({
+          status: "confirmed",
+          admin_note: nextNote,
+          updated_at: nowIso,
+          resolved_at: nowIso,
+        })
+        .eq("id", sr.id);
+      error = retry.error;
+    }
+    if (error) continue;
+
+    if (client && sub) {
+      let currentLogs = mealLogs.filter((l) => l.subscription_id === sub.id);
+      let currentSub = { ...sub };
+      for (const m of sr.meals) {
+        const mt = m.toLowerCase() as MealType;
+        const already = currentLogs.some(
+          (l) =>
+            l.log_date === sr.skip_date &&
+            l.meal_type === mt &&
+            l.status === "skipped"
+        );
+        if (!already) {
+          await markMealStatus({
+            client,
+            sub: currentSub,
+            logs: currentLogs,
+            logDate: sr.skip_date,
+            mealType: mt,
+            status: "skipped",
+          });
+          const cfDate = carryForwardDate(
+            currentSub.base_end_date,
+            currentSub.schedule,
+            currentLogs.filter((l) => l.is_carry_forward && l.meal_type === mt).length
+          );
+          currentLogs = [
+            ...currentLogs,
+            {
+              id: `local-${sr.id}-${mt}`,
+              subscription_id: currentSub.id,
+              client_id: client.id,
+              log_date: sr.skip_date,
+              meal_type: mt,
+              status: "skipped",
+              action_type: "skip",
+              is_carry_forward: false,
+            },
+            {
+              id: `local-cf-${sr.id}-${mt}`,
+              subscription_id: currentSub.id,
+              client_id: client.id,
+              log_date: cfDate,
+              meal_type: mt,
+              status: "scheduled",
+              action_type: "skip",
+              is_carry_forward: true,
+            },
+          ];
+          currentSub = {
+            ...currentSub,
+            end_date: endWithCarry(currentSub.base_end_date, currentLogs),
+          };
+        }
+      }
+    }
+
+    await logAudit(
+      sr.client_id,
+      client?.code ?? null,
+      "System (24h Timer)",
+      "Auto-Approved Skip after 24h",
+      "skip_request",
+      sr.id,
+      `${sr.skip_date} · ${sr.meals.join(", ")}`
+    );
+    updated++;
+  }
+  return updated;
+}
+
 export async function adminResolveSkipRequest(params: {
   requestId: string;
   approve: boolean;
@@ -2918,4 +3488,842 @@ export async function adminResolveSkipRequest(params: {
   });
   if (error) throw error;
   return data as SkipRequestRecord;
+}
+
+export async function adminRevertSkipRequest(params: {
+  data: TfbData;
+  request: SkipRequestRecord;
+  note?: string;
+}) {
+  const { request, note } = params;
+  const reasonNote = note?.trim() || "Reverted / Cancelled by Admin";
+
+  try {
+    const rpcRes = await supabase.rpc("admin_revert_skip_request", {
+      p_request_id: request.id,
+      p_note: reasonNote,
+    });
+    if (!rpcRes.error && rpcRes.data) {
+      return rpcRes.data as SkipRequestRecord;
+    }
+  } catch {
+    // Fallback if migration 0005 RPC is not installed yet
+  }
+
+  const client = params.data.clients.find((c) => c.id === request.client_id);
+  const sub = params.data.subscriptions.find(
+    (s) => s.id === request.subscription_id
+  );
+  const wasApplied =
+    request.status === "confirmed" ||
+    request.status === "auto_approved" ||
+    isSkipAutoApproveDue(request);
+
+  if (wasApplied && client && sub) {
+    let subLogs = params.data.mealLogs.filter((l) => l.subscription_id === sub.id);
+    let currentSub = { ...sub };
+    for (const m of request.meals) {
+      const mt = m.toLowerCase() as MealType;
+      const hasSkipLog = subLogs.some(
+        (l) =>
+          l.log_date === request.skip_date &&
+          l.meal_type === mt &&
+          l.status === "skipped"
+      );
+      if (hasSkipLog) {
+        await unmarkMealStatus({
+          client,
+          sub: currentSub,
+          logs: subLogs,
+          logDate: request.skip_date,
+          mealType: mt,
+        });
+        subLogs = subLogs.filter(
+          (l) => !(l.log_date === request.skip_date && l.meal_type === mt && l.status === "skipped")
+        );
+        const lastCf = [...subLogs]
+          .filter(
+            (l) =>
+              l.meal_type === mt &&
+              l.is_carry_forward &&
+              l.status === "scheduled"
+          )
+          .pop();
+        if (lastCf) {
+          subLogs = subLogs.filter((l) => l.id !== lastCf.id);
+        }
+        currentSub = {
+          ...currentSub,
+          end_date: endWithCarry(currentSub.base_end_date, subLogs),
+        };
+      }
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  let { data: row, error } = await supabase
+    .from("skip_requests")
+    .update({
+      status: "reverted",
+      admin_note: reasonNote,
+      updated_at: nowIso,
+      resolved_at: nowIso,
+    })
+    .eq("id", request.id)
+    .select()
+    .single();
+  if (error && /check constraint|violates|status/i.test(error.message || "")) {
+    const retry = await supabase
+      .from("skip_requests")
+      .update({
+        status: "rejected",
+        admin_note: reasonNote,
+        updated_at: nowIso,
+        resolved_at: nowIso,
+      })
+      .eq("id", request.id)
+      .select()
+      .single();
+    row = retry.data;
+    error = retry.error;
+  }
+  if (error) throw error;
+
+  await logAudit(
+    request.client_id,
+    client?.code ?? null,
+    "Admin",
+    "Reverted / Cancelled Skip",
+    "skip_request",
+    request.id,
+    `${request.skip_date} · ${request.meals.join(", ")}`
+  );
+
+  return row as SkipRequestRecord;
+}
+
+const DEFAULT_SLOT_STATE: StickerSlotState = {
+  status: "hidden",
+  published: false,
+};
+
+export function getStickerPublishForDate(
+  data: TfbData,
+  date: string = todayISO()
+): DailyStickerPublishRecord {
+  const fromTable = (data.dailyStickerPublishes ?? []).find(
+    (p) => p.publish_date === date
+  );
+  if (fromTable) return fromTable;
+
+  const chk = data.dailyChecklists.find((c) => c.date.slice(0, 10) === date);
+  const sp = chk?.report_snapshot?.stickerPublishes;
+  return {
+    publish_date: date,
+    breakfast: sp?.breakfast ?? { ...DEFAULT_SLOT_STATE },
+    lunch: sp?.lunch ?? { ...DEFAULT_SLOT_STATE },
+    dinner: sp?.dinner ?? { ...DEFAULT_SLOT_STATE },
+  };
+}
+
+export async function saveDailyStickerSlotState(params: {
+  data: TfbData;
+  date: string;
+  meal: MealType;
+  status?: StickerSlotStatus;
+  published?: boolean;
+}) {
+  const current = getStickerPublishForDate(params.data, params.date);
+  const nextSlot: StickerSlotState = {
+    status: params.status ?? current[params.meal].status,
+    published:
+      params.published !== undefined
+        ? params.published
+        : current[params.meal].published,
+  };
+  const nextRecord: DailyStickerPublishRecord = {
+    ...current,
+    [params.meal]: nextSlot,
+  };
+
+  // 1. Primary write to daily_sticker_publishes
+  const { error: pubErr } = await supabase
+    .from("daily_sticker_publishes")
+    .upsert({
+      publish_date: params.date,
+      breakfast_status: nextRecord.breakfast.status,
+      lunch_status: nextRecord.lunch.status,
+      dinner_status: nextRecord.dinner.status,
+      breakfast_published: nextRecord.breakfast.published,
+      lunch_published: nextRecord.lunch.published,
+      dinner_published: nextRecord.dinner.published,
+      updated_at: new Date().toISOString(),
+    });
+
+  // 2. Mirror into daily_checklists.report_snapshot.stickerPublishes (works even before SQL runs)
+  const existingChk = params.data.dailyChecklists.find(
+    (c) => c.date.slice(0, 10) === params.date
+  );
+  const existingSnap = existingChk?.report_snapshot ?? {
+    date: params.date,
+    scheduledTotal: 0,
+    deliveredBreakfast: 0,
+    deliveredLunch: 0,
+    deliveredDinner: 0,
+    deliveredTotal: 0,
+    foodExpense: 0,
+    productExpense: 0,
+    paymentsCollected: 0,
+    newEnquiries: 0,
+    trialConversions: 0,
+    packageConversions: 0,
+  };
+  const { error: chkErr } = await supabase.from("daily_checklists").upsert({
+    date: params.date,
+    meals_updated: existingChk?.meals_updated ?? false,
+    food_expense_checked: existingChk?.food_expense_checked ?? false,
+    food_no_expense: existingChk?.food_no_expense ?? false,
+    product_expense_checked: existingChk?.product_expense_checked ?? false,
+    product_no_expense: existingChk?.product_no_expense ?? false,
+    closed_at: existingChk?.closed_at ?? null,
+    report_snapshot: {
+      ...existingSnap,
+      stickerPublishes: {
+        breakfast: nextRecord.breakfast,
+        lunch: nextRecord.lunch,
+        dinner: nextRecord.dinner,
+      },
+    },
+  });
+  if (pubErr && !/daily_sticker_publishes|42P01|PGRST205/i.test(pubErr.message || "")) {
+    throw pubErr;
+  }
+  if (chkErr) throw chkErr;
+
+  await logAudit(
+    null,
+    null,
+    "Operations",
+    "Updated Today Sticker Status",
+    "daily_sticker_publishes",
+    params.date,
+    `${params.date} · ${params.meal}: status=${nextSlot.status}, published=${nextSlot.published}`
+  );
+  return nextRecord;
+}
+
+const DEFAULT_CAT_BOUNDS: Record<string, { min: number; max: number }> = {
+  Chicken: { min: 100, max: 250 },
+  "Low Fat Paneer": { min: 100, max: 250 },
+  Paneer: { min: 100, max: 250 },
+  Rice: { min: 75, max: 350 },
+  "Sweet Potato": { min: 100, max: 250 },
+  "Millet Noodles": { min: 75, max: 200 },
+  "Oats (Dry)": { min: 30, max: 60 },
+  "Black Channa (Dry)": { min: 30, max: 60 },
+  "White Channa (Dry)": { min: 40, max: 60 },
+  "Green Grams (Dry)": { min: 40, max: 60 },
+  Aval: { min: 40, max: 60 },
+  Channa: { min: 40, max: 50 },
+  Soya: { min: 50, max: 60 },
+  "Whole Egg": { min: 1, max: 2 },
+  "Egg Chapathi": { min: 2, max: 3 },
+  "Plain Chapathi": { min: 2, max: 3 },
+  "Bread Omelette": { min: 2, max: 3 },
+};
+
+export function resolveMasterItemsCatalog(
+  data: TfbData
+): MasterCatalogItem[] {
+  const deletedSet = new Set(
+    (data.catalogConfig?.deletedNames ?? []).map((n) => n.trim().toLowerCase())
+  );
+  const customItems = data.catalogConfig?.customItems ?? [];
+  const map = new Map<string, MasterCatalogItem>();
+
+  for (const meal of data.masterMenu) {
+    for (const d of getDisplayIngredients(meal.ingredients)) {
+      const key = d.name.trim().toLowerCase();
+      if (deletedSet.has(key) || map.has(key)) continue;
+      const raw = d.raw;
+      const perUnit = d.isIncludedCore
+        ? getStandardIngredientPerUnit(d.name, d.unit)
+        : {
+            proteinPerUnit: raw.proteinPerUnit,
+            carbsPerUnit: raw.carbsPerUnit,
+            fiberPerUnit: raw.fiberPerUnit,
+            fatPerUnit: raw.fatPerUnit,
+            caloriesPerUnit: raw.caloriesPerUnit,
+          };
+      const bounds = DEFAULT_CAT_BOUNDS[d.name];
+      const minQty = raw.minQty ?? bounds?.min ?? d.qty;
+      const maxQty = raw.maxQty ?? bounds?.max ?? d.qty;
+      map.set(key, {
+        id: raw.id || `cat-${key}`,
+        name: d.name,
+        unit: d.unit,
+        pricingMode:
+          raw.pricingMode ?? (d.isIncludedCore ? "flat" : "per_unit"),
+        unitCost:
+          raw.unitCost > 0 ? raw.unitCost : d.cost / Math.max(1, d.qty),
+        baseCost: raw.baseCost > 0 ? raw.baseCost : d.cost,
+        costLabel: d.costLabel,
+        defaultQty: d.qty,
+        minQty,
+        maxQty,
+        macroRole: raw.macroRole ?? "fixed",
+        ...perUnit,
+        isDefault: true,
+      });
+    }
+  }
+
+  for (const ci of customItems) {
+    const key = ci.name.trim().toLowerCase();
+    if (!key || deletedSet.has(key)) continue;
+    map.set(key, { ...ci, isDefault: map.has(key) });
+  }
+
+  return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export function catalogItemToMenuIngredient(
+  item: MasterCatalogItem,
+  id: string
+): MenuIngredient {
+  return {
+    id,
+    name: item.name,
+    qty: item.defaultQty,
+    unit: item.unit,
+    pricingMode: item.pricingMode,
+    unitCost: item.unitCost,
+    costLabel: item.costLabel,
+    baseCost: item.baseCost,
+    minQty: item.minQty,
+    maxQty: item.maxQty,
+    macroRole: item.macroRole,
+    proteinPerUnit: item.proteinPerUnit,
+    carbsPerUnit: item.carbsPerUnit,
+    fiberPerUnit: item.fiberPerUnit,
+    fatPerUnit: item.fatPerUnit,
+    caloriesPerUnit: item.caloriesPerUnit,
+    rawMaterialKey:
+      item.name === "Chicken"
+        ? "Chicken"
+        : item.name === "Low Fat Paneer" || item.name === "Paneer"
+          ? "Paneer"
+          : item.name === "Soya"
+            ? "Soya"
+            : item.name === "Whole Egg" || item.name === "Egg"
+              ? "Egg"
+              : item.name === "Rice"
+                ? "Rice"
+                : undefined,
+  };
+}
+
+export async function upsertMasterCatalogItem(params: {
+  data: TfbData;
+  item: MasterCatalogItem;
+  previousName?: string;
+}) {
+  const { data, item, previousName } = params;
+  const cleanName = item.name.trim();
+  if (!cleanName) throw new Error("Item name is required.");
+
+  const curCustom = [...(data.catalogConfig?.customItems ?? [])];
+  const prevKey = (previousName || cleanName).trim().toLowerCase();
+  const nextKey = cleanName.toLowerCase();
+
+  const filteredCustom = curCustom.filter((c) => {
+    const k = c.name.trim().toLowerCase();
+    return k !== prevKey && k !== nextKey;
+  });
+  filteredCustom.push({ ...item, name: cleanName });
+
+  const nextDeleted = (data.catalogConfig?.deletedNames ?? []).filter((n) => {
+    const k = n.trim().toLowerCase();
+    return k !== prevKey && k !== nextKey;
+  });
+
+  const { error: catErr } = await supabase.from("master_menu_custom").upsert(
+    {
+      day: "__catalog__",
+      meal: "__items__",
+      title: "Master Items Catalog",
+      ingredients_json: filteredCustom,
+      base_cost: filteredCustom.length,
+      macros_json: { deletedNames: nextDeleted },
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: "day,meal" }
+  );
+  if (catErr) throw catErr;
+
+  if (previousName && previousName.trim() !== cleanName) {
+    await supabase.from("food_items").delete().eq("name", previousName.trim());
+  }
+  await supabase.from("food_items").upsert(
+    {
+      name: cleanName,
+      unit: item.unit,
+      cost_per_unit: item.unitCost,
+      cost_label: item.costLabel,
+      macro_role: item.macroRole,
+    },
+    { onConflict: "name" }
+  );
+
+  await logAudit(
+    null,
+    null,
+    "Admin/Sales",
+    previousName ? "Updated Master Item" : "Added Master Item",
+    "food_items",
+    cleanName,
+    `${cleanName} · ${item.defaultQty}${item.unit} (${item.costLabel}, range ${item.minQty ?? 0}-${item.maxQty ?? item.defaultQty}${item.unit})`
+  );
+}
+
+export async function deleteMasterCatalogItem(params: {
+  data: TfbData;
+  name: string;
+}) {
+  const cleanName = params.name.trim();
+  const key = cleanName.toLowerCase();
+  const nextCustom = (params.data.catalogConfig?.customItems ?? []).filter(
+    (c) => c.name.trim().toLowerCase() !== key
+  );
+  const nextDeleted = Array.from(
+    new Set([
+      ...(params.data.catalogConfig?.deletedNames ?? []).map((n) =>
+        n.trim().toLowerCase()
+      ),
+      key,
+    ])
+  );
+
+  const { error: catErr } = await supabase.from("master_menu_custom").upsert(
+    {
+      day: "__catalog__",
+      meal: "__items__",
+      title: "Master Items Catalog",
+      ingredients_json: nextCustom,
+      base_cost: nextCustom.length,
+      macros_json: { deletedNames: nextDeleted },
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: "day,meal" }
+  );
+  if (catErr) throw catErr;
+
+  await supabase.from("food_items").delete().eq("name", cleanName);
+  await logAudit(
+    null,
+    null,
+    "Admin/Sales",
+    "Deleted Master Item",
+    "food_items",
+    cleanName,
+    `Removed ${cleanName} from Items & Ingredients catalog`
+  );
+}
+
+export async function resetMasterCatalogDefaults() {
+  const { error } = await supabase
+    .from("master_menu_custom")
+    .delete()
+    .eq("day", "__catalog__")
+    .eq("meal", "__items__");
+  if (error) throw error;
+
+  await logAudit(
+    null,
+    null,
+    "Admin/Sales",
+    "Reset Items Catalog",
+    "food_items",
+    "defaults",
+    "Restored default Master Items & Ingredients catalog"
+  );
+}
+
+// ==================== FINANCE CONVERT QUEUE & MEAL BREAKDOWN ====================
+
+export function isPaymentEntryConverted(
+  entry: PaymentEntryRecord,
+  allEntriesForPayment: PaymentEntryRecord[],
+  allocations: PaymentAllocationRecord[]
+): boolean {
+  const activeForPayment = allocations.filter(
+    (a) => a.active && a.payment_id === entry.payment_id
+  );
+  if (activeForPayment.some((a) => a.payment_entry_id === entry.id)) {
+    return true;
+  }
+  // Backward compatibility: legacy allocations inserted with null payment_entry_id
+  const legacyAllocs = activeForPayment.filter((a) => !a.payment_entry_id);
+  if (legacyAllocs.length === 0) return false;
+  const legacyTotal = round2(
+    legacyAllocs.reduce(
+      (s, a) =>
+        s +
+        Number(a.product_amount || 0) +
+        Number(a.delivery_amount || 0) +
+        Number(a.kitchen_amount || 0) +
+        Number(a.profit_amount || 0) +
+        Number(a.food_total_amount || 0),
+      0
+    )
+  );
+  const ordered = [...allEntriesForPayment].sort((a, b) =>
+    a.paid_on !== b.paid_on
+      ? a.paid_on.localeCompare(b.paid_on)
+      : a.created_at.localeCompare(b.created_at)
+  );
+  let cumulative = 0;
+  for (const item of ordered) {
+    cumulative = round2(cumulative + Number(item.amount || 0));
+    if (item.id === entry.id) {
+      return cumulative <= legacyTotal + 0.5;
+    }
+  }
+  return false;
+}
+
+export interface PendingFinanceEntryItem {
+  entry: PaymentEntryRecord;
+  payment: PaymentRecord;
+  client?: ClientRecord;
+  sub?: SubscriptionRecord;
+  converted: boolean;
+  allocation?: PaymentAllocationRecord;
+}
+
+export function getFinanceConvertBills(data: TfbData): PendingFinanceEntryItem[] {
+  const entriesByPayment = new Map<string, PaymentEntryRecord[]>();
+  for (const e of data.paymentEntries) {
+    const arr = entriesByPayment.get(e.payment_id) || [];
+    arr.push(e);
+    entriesByPayment.set(e.payment_id, arr);
+  }
+  const activePayMap = new Map(
+    data.payments.filter((p) => p.status === "active").map((p) => [p.id, p])
+  );
+  const clientMap = new Map(data.clients.map((c) => [c.id, c]));
+  const subMap = new Map(data.subscriptions.map((s) => [s.id, s]));
+
+  const out: PendingFinanceEntryItem[] = [];
+  for (const entry of data.paymentEntries) {
+    if (Number(entry.amount) <= 0) continue;
+    const payment = activePayMap.get(entry.payment_id);
+    if (!payment) continue;
+    const client = clientMap.get(payment.client_id);
+    const sub = payment.subscription_id ? subMap.get(payment.subscription_id) : undefined;
+    const group = entriesByPayment.get(payment.id) || [];
+    const directAlloc = data.paymentAllocations.find(
+      (a) => a.active && a.payment_entry_id === entry.id
+    );
+    const converted = isPaymentEntryConverted(entry, group, data.paymentAllocations);
+    out.push({
+      entry,
+      payment,
+      client,
+      sub,
+      converted,
+      allocation: directAlloc,
+    });
+  }
+  return out.sort((a, b) =>
+    b.entry.paid_on !== a.entry.paid_on
+      ? b.entry.paid_on.localeCompare(a.entry.paid_on)
+      : b.entry.created_at.localeCompare(a.entry.created_at)
+  );
+}
+
+export function getPendingFinanceEntries(data: TfbData): PendingFinanceEntryItem[] {
+  return getFinanceConvertBills(data).filter((item) => !item.converted);
+}
+
+export interface MealSlotBillBreakdownItem {
+  meal: MealName;
+  boxes: number;
+  foodPerBox: number;
+  unitRatePerBox: number;
+  slotPlanAmount: number;
+  paidShare: number;
+}
+
+export interface MealSlotBillBreakdownResult {
+  slots: MealSlotBillBreakdownItem[];
+  totalBoxes: number;
+  totalPlanEstimate: number;
+}
+
+export function computeMealSlotBillBreakdown(params: {
+  sub?: SubscriptionRecord;
+  amountPaid: number;
+  paymentTotalAmount: number;
+  productRate: number;
+  deliveryRate: number;
+  kitchenRate: number;
+  profitRate: number;
+  entryNotes?: string;
+}): MealSlotBillBreakdownResult {
+  const {
+    sub,
+    amountPaid,
+    paymentTotalAmount,
+    productRate,
+    deliveryRate,
+    kitchenRate,
+    profitRate,
+    entryNotes,
+  } = params;
+  if (!sub || !sub.meals || sub.meals.length === 0) {
+    return {
+      slots: [],
+      totalBoxes: 1,
+      totalPlanEstimate: Math.max(0, round2(paymentTotalAmount || amountPaid)),
+    };
+  }
+
+  const storedTotalBoxes = Number(sub.target_macros?.totalBoxes);
+  const totalBoxes =
+    Number.isFinite(storedTotalBoxes) && storedTotalBoxes > 0
+      ? Math.round(storedTotalBoxes)
+      : Math.max(1, sub.duration_days) * Math.max(1, dailyPlannedBoxes(sub.meals));
+
+  const perMealBoxes = allocateTotalBoxesBySlot(
+    sub.meals,
+    totalBoxes,
+    sub.duration_days
+  );
+
+  const activeDaysSet = new Set<DayOfWeek>(
+    sub.schedule === "mon_to_fri"
+      ? ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"]
+      : ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+  );
+
+  const storedPlanMap = sub.target_macros?.mealPaymentPlan as
+    | MealSlotPayMap
+    | undefined;
+  const entryMealPaid = entryNotes
+    ? extractMealPayFromNotes(entryNotes).mealPaid
+    : null;
+
+  const rawSlots = MEAL_ORDER.filter((mn) =>
+    sub.meals.some((m) => m.meal === mn)
+  ).map((mealName) => {
+    const mealKey = mealName.toLowerCase() as MealType;
+    const boxes = Math.max(0, perMealBoxes[mealName] || 0);
+    const matchingScaled = (sub.scaled_menu || []).filter(
+      (sm) => sm.meal === mealKey && activeDaysSet.has(sm.day)
+    );
+    const avgFoodCost =
+      matchingScaled.length > 0
+        ? round2(
+            matchingScaled.reduce(
+              (s, sm) => s + Number(sm.scaledCost ?? sm.baseCost ?? 0),
+              0
+            ) / matchingScaled.length
+          )
+        : 0;
+    const overhead = round2(productRate + deliveryRate + kitchenRate + profitRate);
+    const unitRatePerBox = round2(avgFoodCost + overhead);
+    const slotPlanAmount = round2(unitRatePerBox * boxes);
+    return {
+      meal: mealName,
+      boxes,
+      foodPerBox: avgFoodCost,
+      unitRatePerBox,
+      slotPlanAmount,
+    };
+  });
+
+  const storedTotalsSum = storedPlanMap
+    ? round2(
+        rawSlots.reduce(
+          (s, sl) => s + Math.max(0, Number(storedPlanMap[sl.meal]?.total ?? 0)),
+          0
+        )
+      )
+    : 0;
+
+  const rawSum = round2(rawSlots.reduce((s, sl) => s + sl.slotPlanAmount, 0));
+  const referencePlanTotal =
+    paymentTotalAmount > 0 ? round2(paymentTotalAmount) : rawSum;
+
+  const scaledSlots = rawSlots.map((sl) => {
+    const storedSlotTotal = Number(storedPlanMap?.[sl.meal]?.total ?? 0);
+    const adjustedPlanAmount =
+      storedTotalsSum > 0
+        ? referencePlanTotal > 0 && Math.abs(storedTotalsSum - referencePlanTotal) > 1
+          ? round2((storedSlotTotal / storedTotalsSum) * referencePlanTotal)
+          : round2(storedSlotTotal)
+        : rawSum > 0 && referencePlanTotal > 0
+          ? round2((sl.slotPlanAmount / rawSum) * referencePlanTotal)
+          : totalBoxes > 0
+            ? round2((sl.boxes / totalBoxes) * referencePlanTotal)
+            : 0;
+    return {
+      ...sl,
+      unitRatePerBox:
+        sl.boxes > 0 ? round2(adjustedPlanAmount / sl.boxes) : sl.unitRatePerBox,
+      slotPlanAmount: adjustedPlanAmount,
+    };
+  });
+
+  const explicitPaidSum = entryMealPaid
+    ? round2(
+        scaledSlots.reduce(
+          (s, sl) => s + Math.max(0, Number(entryMealPaid[sl.meal] ?? 0)),
+          0
+        )
+      )
+    : 0;
+
+  const denom = scaledSlots.reduce((s, sl) => s + sl.slotPlanAmount, 0);
+  let assignedPaid = 0;
+  const slots: MealSlotBillBreakdownItem[] = scaledSlots.map((sl, idx) => {
+    let paidShare = 0;
+    if (entryMealPaid && explicitPaidSum > 0) {
+      if (Math.abs(explicitPaidSum - amountPaid) <= 1) {
+        paidShare = round2(Math.max(0, Number(entryMealPaid[sl.meal] ?? 0)));
+      } else if (idx === scaledSlots.length - 1) {
+        paidShare = Math.max(0, round2(amountPaid - assignedPaid));
+      } else {
+        paidShare = round2(
+          (Math.max(0, Number(entryMealPaid[sl.meal] ?? 0)) / explicitPaidSum) *
+            amountPaid
+        );
+        assignedPaid = round2(assignedPaid + paidShare);
+      }
+    } else if (idx === scaledSlots.length - 1) {
+      paidShare = Math.max(0, round2(amountPaid - assignedPaid));
+    } else if (denom > 0) {
+      paidShare = round2((sl.slotPlanAmount / denom) * amountPaid);
+      assignedPaid = round2(assignedPaid + paidShare);
+    } else if (totalBoxes > 0) {
+      paidShare = round2((sl.boxes / totalBoxes) * amountPaid);
+      assignedPaid = round2(assignedPaid + paidShare);
+    }
+    return {
+      ...sl,
+      paidShare,
+    };
+  });
+
+  return {
+    slots,
+    totalBoxes,
+    totalPlanEstimate: referencePlanTotal || round2(amountPaid),
+  };
+}
+
+export async function convertPaymentEntryToFinance(params: {
+  client?: ClientRecord;
+  entry: PaymentEntryRecord;
+  payment: PaymentRecord;
+  priorAllocs: PaymentAllocationRecord[];
+  settings: AllocationSettings;
+  boxes: number;
+  productRate: number;
+  deliveryRate: number;
+  kitchenRate: number;
+  profitRate: number;
+  customAllocation?: CustomAllocationOverride | null;
+}) {
+  const {
+    client,
+    entry,
+    payment,
+    priorAllocs,
+    settings,
+    boxes,
+    productRate,
+    deliveryRate,
+    kitchenRate,
+    profitRate,
+  } = params;
+
+  const otherPrior = priorAllocs.filter(
+    (a) => a.active && a.payment_id === payment.id && a.payment_entry_id !== entry.id
+  );
+  const priorProductAllocated = otherPrior.reduce(
+    (s, a) => s + Number(a.product_amount || 0),
+    0
+  );
+  const priorDeliveryAllocated = otherPrior.reduce(
+    (s, a) => s + Number(a.delivery_amount || 0),
+    0
+  );
+  const priorKitchenAllocated = otherPrior.reduce(
+    (s, a) => s + Number(a.kitchen_amount ?? 0),
+    0
+  );
+  const priorProfitAllocated = otherPrior.reduce(
+    (s, a) => s + Number(a.profit_amount || 0),
+    0
+  );
+
+  const autoSplit = calculatePaymentSplit({
+    amountPaid: Number(entry.amount || 0),
+    totalBoxes: Math.max(1, boxes),
+    productRate,
+    deliveryRate,
+    kitchenRate,
+    profitRate,
+    foodOpenPct: settings.foodOpenPct,
+    foodReservePct: settings.foodReservePct,
+    priorProductAllocated,
+    priorDeliveryAllocated,
+    priorKitchenAllocated,
+    priorProfitAllocated,
+  });
+
+  const split = resolvePaymentSplit(autoSplit, params.customAllocation);
+
+  // Deactivate any previous active allocation tied directly to this entry
+  await supabase
+    .from("payment_allocations")
+    .update({ active: false })
+    .eq("payment_entry_id", entry.id)
+    .eq("active", true);
+
+  const baseAlloc = {
+    payment_id: payment.id,
+    payment_entry_id: entry.id,
+    txn_id: entry.txn_id || payment.txn_id,
+    boxes: Math.max(1, boxes),
+    product_amount: split.productAmount,
+    delivery_amount: split.deliveryAmount,
+    profit_amount: split.profitAmount,
+    food_total_amount: split.foodTotalAmount,
+    food_open_amount: split.foodOpenAmount,
+    food_reserve_amount: split.foodReserveAmount,
+    allocation_date: entry.paid_on || payment.payment_date || todayISO(),
+    active: true,
+  };
+
+  let { error: aErr } = await supabase
+    .from("payment_allocations")
+    .insert({ ...baseAlloc, kitchen_amount: split.kitchenAmount });
+  if (aErr && /kitchen_amount|PGRST204/i.test(aErr.message || "")) {
+    const retry = await supabase.from("payment_allocations").insert(baseAlloc);
+    aErr = retry.error;
+  }
+  if (aErr) throw aErr;
+
+  await logAudit(
+    client?.id ?? payment.client_id,
+    client?.code ?? null,
+    "Finance",
+    "Converted Bill into Finance",
+    "payment_entry",
+    entry.id,
+    `${client?.name || "Client"} · ₹${round2(entry.amount)} -> Product ₹${split.productAmount}, Delivery ₹${split.deliveryAmount}, Kitchen ₹${split.kitchenAmount}, Profit ₹${split.profitAmount}, Food ₹${split.foodTotalAmount}`
+  );
 }
