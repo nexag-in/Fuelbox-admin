@@ -383,7 +383,7 @@ describe("EOD Unlock Gate, Report Calculation & Sticker Updates", () => {
     expect(summary.whatsappText).toContain("Stage 2 (₹35,000.00 · +₹10k): Processing");
   });
 
-  it("renders StickerCard with top-left FuelBox logo, green dot indicator, and NO customer phone number", () => {
+  it("renders StickerCard with top-left FuelBox logo, NO veg/non-veg square dot indicator, and NO customer phone number", () => {
     const monLunch = getMasterMeal("Monday", "lunch"); // Contains Chicken & Egg
     const scaled = scaleMealToTarget(monLunch, { protein: 45, calories: 700 }, "Weight Loss");
 
@@ -400,9 +400,9 @@ describe("EOD Unlock Gate, Report Calculation & Sticker Updates", () => {
     expect(html).toContain("sticker-logo.png");
     expect(html).toContain('alt="The FuelBox"');
     expect(html).toContain("THE FUELBOX");
-    // Green indicator always used (no red indicator class)
-    expect(html).toContain("border-[#196b3b]");
-    expect(html).toContain("bg-[#196b3b]");
+    // Veg/Non-veg square indicator removed
+    expect(html).not.toContain("border-[#196b3b]");
+    expect(html).not.toContain("bg-[#196b3b]");
     expect(html).not.toContain("#9e2a2b");
     // Customer phone must NOT appear anywhere on sticker
     expect(html).not.toContain("9999988888");

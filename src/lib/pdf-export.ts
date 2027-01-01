@@ -688,7 +688,7 @@ export async function generateCustomerStickersPdfBytes(params: {
     doc.setTextColor(255, 255, 255);
     doc.text(TFB_STICKER_PHONE, headerCenterX, y + 37, { align: "center" });
 
-    // 2. Client name, goal, slot & Green dot/box indicator (customer phone removed)
+    // 2. Client name, goal & slot (customer phone and veg icon removed)
     doc.setTextColor(27, 46, 34);
     doc.setFont("helvetica", "bold");
     doc.setFontSize(10.5);
@@ -702,13 +702,7 @@ export async function generateCustomerStickersPdfBytes(params: {
     doc.setFont("helvetica", "bold");
     doc.setFontSize(boxTotal && boxTotal > 1 ? 7 : 8);
     doc.setTextColor(25, 66, 44);
-    doc.text(slotText, x + cardW - 25, y + 58, { align: "right" });
-
-    doc.setDrawColor(25, 107, 59);
-    doc.setFillColor(25, 107, 59);
-    doc.setLineWidth(1);
-    doc.rect(x + cardW - 20, y + 50, 9.5, 9.5, "S");
-    doc.circle(x + cardW - 15.25, y + 54.75, 2.5, "F");
+    doc.text(slotText, x + cardW - 10, y + 58, { align: "right" });
 
     doc.setFont("helvetica", "bold");
     doc.setFontSize(7.5);

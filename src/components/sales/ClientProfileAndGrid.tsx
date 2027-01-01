@@ -9,6 +9,7 @@ import {
   CreditCard,
   Download,
   Edit3,
+  FileText,
   History,
   KeyRound,
   Plus,
@@ -56,12 +57,16 @@ import {
   type IngredientUnit,
   type MacroRole,
 } from "@/lib/master-menu";
-import { downloadCustomerStickersPdf } from "@/lib/pdf-export";
+import {
+  downloadClientQuotationPdf,
+  downloadCustomerStickersPdf,
+} from "@/lib/pdf-export";
 import {
   ACTIVITY_OPTIONS,
   adaptMenuForDiet,
   buildManualFixedSixDayMenu,
   calculateScaledPricing,
+  calculateThreeTierPlanMatrix,
   formatIngredientQty,
   INGREDIENT_PORTION_CAPS,
   recalculateEditedMeal,
@@ -144,6 +149,104 @@ function isClientCompleted(
     if (sum.total > 0 && sum.remaining === 0 && sum.delivered > 0) return true;
   }
   return latestSub.end_date < today;
+}
+
+function resolveClientDownloadContext(
+  client: ClientRecord,
+  sub: SubscriptionRecord,
+  data: TfbData
+) {
+  const dietPreference = ((sub.target_macros?.dietPreference ||
+    client.diet_preference ||
+    "Non-Veg") as DietPreference);
+  const goal = (sub.goal as Goal) || (client.goal as Goal) || "Weight Loss";
+  const scaledMenu = sub.scaled_menu?.length
+    ? sub.scaled_menu
+    : buildManualFixedSixDayMenu(
+        adaptMenuForDiet(data.masterMenu, dietPreference)
+      );
+
+  let mealBoxCounts: Partial<Record<MealType, number>> | undefined;
+  if (isBoxTypeSubscription(sub)) {
+    mealBoxCounts = {};
+    for (const sl of sub.meals || []) {
+      const k = sl.meal.toLowerCase() as MealType;
+      mealBoxCounts[k] = Math.max(1, slotBoxCount(sl));
+    }
+  }
+  return { dietPreference, goal, scaledMenu, mealBoxCounts };
+}
+
+async function downloadClientStickersHelper(
+  client: ClientRecord,
+  sub: SubscriptionRecord,
+  data: TfbData
+) {
+  try {
+    const { scaledMenu, mealBoxCounts } = resolveClientDownloadContext(
+      client,
+      sub,
+      data
+    );
+    await downloadCustomerStickersPdf({
+      customerName: client.name,
+      phone: client.phone,
+      goal: sub.goal || client.goal,
+      meals: sub.meals,
+      schedule: sub.schedule,
+      scaledMenu,
+      mealBoxCounts,
+    });
+    toast.success(`Downloaded stickers PDF for ${client.name}.`);
+  } catch (e: any) {
+    toast.error(e.message || "Failed to generate stickers PDF");
+  }
+}
+
+async function downloadClientQuotationHelper(
+  client: ClientRecord,
+  sub: SubscriptionRecord,
+  data: TfbData
+) {
+  try {
+    const { dietPreference, goal, scaledMenu, mealBoxCounts } =
+      resolveClientDownloadContext(client, sub, data);
+    const parsedMeals = (sub.meals || []).map(
+      (m) => m.meal.toLowerCase() as MealType
+    );
+    const selectedMeals: MealType[] =
+      parsedMeals.length > 0 ? parsedMeals : ["breakfast", "lunch", "dinner"];
+    const matrix = calculateThreeTierPlanMatrix({
+      scaledMenu,
+      selectedMeals,
+      trialDays: sub.type === "trial" ? sub.duration_days || 6 : 6,
+      productPerBox: sub.product_rate || data.settings.productPerBox,
+      kitchenPerBox: sub.kitchen_rate ?? data.settings.kitchenPerBox,
+      profitPerBox:
+        sub.profit_rate ||
+        defaultProfitPerBox(selectedMeals.length, data.settings),
+      deliveryPerBox: sub.delivery_rate || data.settings.deliveryPerBox,
+      discountType: "none",
+      discountValue: 0,
+      mealBoxCounts,
+    });
+    await downloadClientQuotationPdf({
+      customerName: client.name,
+      age: 25,
+      heightCm: client.height_cm ?? 0,
+      weightKg: client.weight_kg ?? 0,
+      phone: client.phone,
+      address: client.address,
+      location: String(sub.target_macros?.location || ""),
+      goal,
+      dietPreference,
+      selectedMeals,
+      planMatrix: matrix,
+    });
+    toast.success(`Downloaded quotation PDF for ${client.name}.`);
+  } catch (e: any) {
+    toast.error(e.message || "Failed to generate quotation PDF");
+  }
 }
 
 export function ClientListAndProfile({
@@ -490,15 +593,37 @@ export function ClientListAndProfile({
                             26-Box Profile
                           </Button>
                           {latestSub && (
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              onClick={() =>
-                                setViewMenuTarget({ client, sub: latestSub })
-                              }
-                            >
-                              <UtensilsCrossed className="h-3.5 w-3.5" /> View Menu
-                            </Button>
+                            <>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() =>
+                                  setViewMenuTarget({ client, sub: latestSub })
+                                }
+                              >
+                                <UtensilsCrossed className="h-3.5 w-3.5" /> View Menu
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                title="Download Quotation PDF"
+                                onClick={() =>
+                                  downloadClientQuotationHelper(client, latestSub, data)
+                                }
+                              >
+                                <FileText className="h-3.5 w-3.5" /> Quotation
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                title="Download Stickers PDF"
+                                onClick={() =>
+                                  downloadClientStickersHelper(client, latestSub, data)
+                                }
+                              >
+                                <Download className="h-3.5 w-3.5" /> Stickers
+                              </Button>
+                            </>
                           )}
                           <Button
                             size="sm"
@@ -854,13 +979,33 @@ export function ClientProfileView({
         </Button>
         <div className="flex flex-wrap gap-2">
           {activeSub && (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => onOpenMenu(activeSub)}
-            >
-              <UtensilsCrossed className="h-3.5 w-3.5" /> View Menu
-            </Button>
+            <>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => onOpenMenu(activeSub)}
+              >
+                <UtensilsCrossed className="h-3.5 w-3.5" /> View Menu
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  downloadClientQuotationHelper(client, activeSub, data)
+                }
+              >
+                <FileText className="h-3.5 w-3.5" /> Quotation
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  downloadClientStickersHelper(client, activeSub, data)
+                }
+              >
+                <Download className="h-3.5 w-3.5" /> Stickers
+              </Button>
+            </>
           )}
           <Button size="sm" variant="outline" onClick={onOpenEdit}>
             <Edit3 className="h-3.5 w-3.5" /> Edit Plan &amp; Amount

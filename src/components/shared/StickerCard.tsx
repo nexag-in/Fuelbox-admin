@@ -138,12 +138,6 @@ export function StickerCard({
             <span className="text-[11px] font-semibold tracking-[0.18em] text-[#19422c]">
               {slotDisplay}
             </span>
-            <span
-              title="The FuelBox Meal"
-              className="flex h-4 w-4 items-center justify-center rounded-[2px] border-[1.5px] border-[#196b3b]"
-            >
-              <span className="h-2 w-2 rounded-full bg-[#196b3b]" />
-            </span>
           </div>
         </div>
         <div className="mt-0.5 flex items-center justify-between text-[10px] font-semibold tracking-[0.14em] text-[#4c5f53]">
