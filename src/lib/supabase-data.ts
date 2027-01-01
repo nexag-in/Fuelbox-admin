@@ -9,6 +9,7 @@ import {
 import { isSupabaseConfigured, supabase } from "@/integrations/supabase/client";
 import {
   calculatePaymentSplit,
+  calculateProRataPaymentSplit,
   DEFAULT_ALLOCATION_SETTINGS,
   defaultProfitPerBox,
   resolvePaymentSplit,
@@ -4230,6 +4231,7 @@ export async function convertPaymentEntryToFinance(params: {
   priorAllocs: PaymentAllocationRecord[];
   settings: AllocationSettings;
   boxes: number;
+  totalPlanDays?: number;
   productRate: number;
   deliveryRate: number;
   kitchenRate: number;
@@ -4243,6 +4245,7 @@ export async function convertPaymentEntryToFinance(params: {
     priorAllocs,
     settings,
     boxes,
+    totalPlanDays,
     productRate,
     deliveryRate,
     kitchenRate,
@@ -4268,9 +4271,19 @@ export async function convertPaymentEntryToFinance(params: {
     (s, a) => s + Number(a.profit_amount || 0),
     0
   );
+  const priorFoodOpenAllocated = otherPrior.reduce(
+    (s, a) => s + Number(a.food_open_amount || 0),
+    0
+  );
+  const priorFoodReserveAllocated = otherPrior.reduce(
+    (s, a) => s + Number(a.food_reserve_amount || 0),
+    0
+  );
 
-  const autoSplit = calculatePaymentSplit({
+  const autoSplit = calculateProRataPaymentSplit({
     amountPaid: Number(entry.amount || 0),
+    fullBillAmount: Number(payment.total_amount || entry.amount || 0),
+    totalPlanDays: totalPlanDays ?? 1,
     totalBoxes: Math.max(1, boxes),
     productRate,
     deliveryRate,
@@ -4282,6 +4295,8 @@ export async function convertPaymentEntryToFinance(params: {
     priorDeliveryAllocated,
     priorKitchenAllocated,
     priorProfitAllocated,
+    priorFoodOpenAllocated,
+    priorFoodReserveAllocated,
   });
 
   const split = resolvePaymentSplit(autoSplit, params.customAllocation);

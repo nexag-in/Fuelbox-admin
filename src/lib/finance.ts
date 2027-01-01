@@ -123,6 +123,34 @@ export interface PaymentSplitResult {
   insufficientForFixedCosts: boolean;
 }
 
+export interface ProRataPaymentSplitInput {
+  amountPaid: number;
+  fullBillAmount: number;
+  totalPlanDays: number;
+  totalBoxes: number;
+  productRate: number;
+  deliveryRate: number;
+  kitchenRate?: number;
+  profitRate: number;
+  foodOpenPct: number;
+  foodReservePct: number;
+  priorProductAllocated?: number;
+  priorDeliveryAllocated?: number;
+  priorKitchenAllocated?: number;
+  priorProfitAllocated?: number;
+  priorFoodOpenAllocated?: number;
+  priorFoodReserveAllocated?: number;
+}
+
+export interface ProRataPaymentSplitResult extends PaymentSplitResult {
+  fullBillAmount: number;
+  totalPlanDays: number;
+  paidRatio: number;
+  paidDaysCovered: number;
+  paidBoxesCovered: number;
+  isPartialPayment: boolean;
+}
+
 export interface CustomAllocationOverride {
   productAmount: number;
   deliveryAmount: number;
@@ -218,6 +246,121 @@ export function calculatePaymentSplit(input: PaymentSplitInput): PaymentSplitRes
     foodOpenAmount,
     foodReserveAmount,
     insufficientForFixedCosts,
+  };
+}
+
+/**
+ * Pro-rata allocation engine for Convert -> Paid Bill Review:
+ * When a client pays only a partial amount out of their full bill, allocates every category
+ * strictly in proportion to (Amount Paid Now / Full Bill Amount) and Days Covered, guaranteeing
+ * Food + Product + Delivery + Kitchen + Profit === exact Amount Paid Now.
+ */
+export function calculateProRataPaymentSplit(
+  input: ProRataPaymentSplitInput
+): ProRataPaymentSplitResult {
+  const paid = round2(Math.max(0, input.amountPaid));
+  const fullBill = round2(
+    input.fullBillAmount > 0 ? Math.max(paid, input.fullBillAmount) : paid
+  );
+  const totalPlanDays = Math.max(1, Math.round(input.totalPlanDays || 1));
+  const totalBoxes = Math.max(1, input.totalBoxes || 1);
+
+  const isPartialPayment = fullBill > 0 && paid < fullBill - 0.01;
+  const paidRatio =
+    fullBill > 0 ? Math.max(0, Math.min(1, paid / fullBill)) : 1;
+  const paidDaysCovered = round2(totalPlanDays * paidRatio);
+  const paidBoxesCovered = round2(totalBoxes * paidRatio);
+
+  const fullPlan = calculatePaymentSplit({
+    amountPaid: fullBill,
+    totalBoxes,
+    productRate: input.productRate,
+    deliveryRate: input.deliveryRate,
+    kitchenRate: input.kitchenRate ?? 0,
+    profitRate: input.profitRate,
+    foodOpenPct: input.foodOpenPct,
+    foodReservePct: input.foodReservePct,
+  });
+
+  const priorProduct = Math.max(0, input.priorProductAllocated ?? 0);
+  const priorDelivery = Math.max(0, input.priorDeliveryAllocated ?? 0);
+  const priorKitchen = Math.max(0, input.priorKitchenAllocated ?? 0);
+  const priorProfit = Math.max(0, input.priorProfitAllocated ?? 0);
+  const priorFoodOpen = Math.max(0, input.priorFoodOpenAllocated ?? 0);
+  const priorFoodReserve = Math.max(0, input.priorFoodReserveAllocated ?? 0);
+  const priorTotal = round2(
+    priorProduct +
+      priorDelivery +
+      priorKitchen +
+      priorProfit +
+      priorFoodOpen +
+      priorFoodReserve
+  );
+
+  // If prior converted bills exist and this bill completes the full bill, allocate remaining plan balance
+  const isFinalSettlement =
+    priorTotal > 0 && fullBill > 0 && paid + priorTotal >= fullBill - 0.01;
+
+  let rem = paid;
+  let productAmount = 0;
+  let deliveryAmount = 0;
+  let kitchenAmount = 0;
+  let profitAmount = 0;
+
+  if (isFinalSettlement) {
+    productAmount = round2(
+      Math.min(rem, Math.max(0, fullPlan.productAmount - priorProduct))
+    );
+    rem = round2(rem - productAmount);
+
+    deliveryAmount = round2(
+      Math.min(rem, Math.max(0, fullPlan.deliveryAmount - priorDelivery))
+    );
+    rem = round2(rem - deliveryAmount);
+
+    kitchenAmount = round2(
+      Math.min(rem, Math.max(0, fullPlan.kitchenAmount - priorKitchen))
+    );
+    rem = round2(rem - kitchenAmount);
+
+    profitAmount = round2(
+      Math.min(rem, Math.max(0, fullPlan.profitAmount - priorProfit))
+    );
+    rem = round2(rem - profitAmount);
+  } else {
+    productAmount = round2(Math.min(rem, fullPlan.productAmount * paidRatio));
+    rem = round2(rem - productAmount);
+
+    deliveryAmount = round2(Math.min(rem, fullPlan.deliveryAmount * paidRatio));
+    rem = round2(rem - deliveryAmount);
+
+    kitchenAmount = round2(Math.min(rem, fullPlan.kitchenAmount * paidRatio));
+    rem = round2(rem - kitchenAmount);
+
+    profitAmount = round2(Math.min(rem, fullPlan.profitAmount * paidRatio));
+    rem = round2(rem - profitAmount);
+  }
+
+  const foodTotalAmount = round2(Math.max(0, rem));
+  const openRatio = Math.max(0, Math.min(100, input.foodOpenPct)) / 100;
+  const foodOpenAmount = round2(foodTotalAmount * openRatio);
+  const foodReserveAmount = round2(foodTotalAmount - foodOpenAmount);
+
+  return {
+    productAmount,
+    deliveryAmount,
+    kitchenAmount,
+    profitAmount,
+    foodTotalAmount,
+    foodOpenAmount,
+    foodReserveAmount,
+    insufficientForFixedCosts: fullPlan.insufficientForFixedCosts,
+    fullBillAmount: fullBill,
+    totalPlanDays,
+    paidRatio,
+    paidDaysCovered,
+    paidBoxesCovered,
+    isPartialPayment,
   };
 }
 

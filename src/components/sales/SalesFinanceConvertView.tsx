@@ -11,7 +11,7 @@ import {
   Utensils,
 } from "lucide-react";
 import {
-  calculatePaymentSplit,
+  calculateProRataPaymentSplit,
   defaultProfitPerBox,
   rupee,
   type CustomAllocationOverride,
@@ -311,13 +311,18 @@ function ConvertBillDetailPage({
 }) {
   const { entry, payment, client, sub, converted, allocation } = item;
 
+  const totalPlanDays = useMemo(
+    () => (sub ? Math.max(1, sub.duration_days) : 1),
+    [sub]
+  );
+
   const initialBoxes = useMemo(() => {
-    if (allocation?.boxes && allocation.boxes > 0) return allocation.boxes;
     const stored = Number(sub?.target_macros?.totalBoxes);
     if (Number.isFinite(stored) && stored > 0) return Math.round(stored);
     if (sub) {
       return Math.max(1, sub.duration_days) * Math.max(1, dailyPlannedBoxes(sub.meals));
     }
+    if (allocation?.boxes && allocation.boxes > 0) return allocation.boxes;
     return 1;
   }, [allocation, sub]);
 
@@ -393,11 +398,27 @@ function ConvertBillDetailPage({
     (s, a) => s + Number(a.profit_amount || 0),
     0
   );
+  const priorFoodOpenAllocated = otherPriorAllocs.reduce(
+    (s, a) => s + Number(a.food_open_amount || 0),
+    0
+  );
+  const priorFoodReserveAllocated = otherPriorAllocs.reduce(
+    (s, a) => s + Number(a.food_reserve_amount || 0),
+    0
+  );
+
+  const fullBillAmount = Number(payment.total_amount || entry.amount || 0);
+  const remainingPendingBalance = Math.max(
+    0,
+    Math.round((fullBillAmount - Number(payment.paid_amount || 0)) * 100) / 100
+  );
 
   const autoSplit = useMemo(
     () =>
-      calculatePaymentSplit({
+      calculateProRataPaymentSplit({
         amountPaid: Number(entry.amount || 0),
+        fullBillAmount,
+        totalPlanDays,
         totalBoxes: initialBoxes,
         productRate,
         deliveryRate,
@@ -409,20 +430,26 @@ function ConvertBillDetailPage({
         priorDeliveryAllocated,
         priorKitchenAllocated,
         priorProfitAllocated,
+        priorFoodOpenAllocated,
+        priorFoodReserveAllocated,
       }),
     [
       data.settings.foodOpenPct,
       data.settings.foodReservePct,
       deliveryRate,
       entry.amount,
+      fullBillAmount,
       initialBoxes,
       kitchenRate,
       priorDeliveryAllocated,
+      priorFoodOpenAllocated,
+      priorFoodReserveAllocated,
       priorKitchenAllocated,
       priorProductAllocated,
       priorProfitAllocated,
       productRate,
       profitRate,
+      totalPlanDays,
     ]
   );
 
@@ -436,6 +463,7 @@ function ConvertBillDetailPage({
         priorAllocs: data.paymentAllocations,
         settings: data.settings,
         boxes: initialBoxes,
+        totalPlanDays,
         productRate,
         deliveryRate,
         kitchenRate,
@@ -604,16 +632,64 @@ function ConvertBillDetailPage({
             <h3 className="text-base font-bold text-slate-900">
               Dashboard Allocation Preview
             </h3>
+            {autoSplit.isPartialPayment && (
+              <Badge variant="amber">
+                Pro-Rata Partial ({Math.round(autoSplit.paidRatio * 100)}%)
+              </Badge>
+            )}
           </div>
           {otherPriorAllocs.length > 0 && (
             <Badge variant="neutral">
-              Includes {otherPriorAllocs.length} prior converted bill(s) for remaining fixed caps
+              Includes {otherPriorAllocs.length} prior converted bill(s)
             </Badge>
           )}
         </div>
 
+        <div className="grid gap-3 rounded-2xl border border-emerald-200/70 bg-emerald-50/40 p-3.5 text-xs sm:grid-cols-2 lg:grid-cols-4">
+          <div>
+            <div className="text-[11px] font-medium text-slate-500">
+              Full Bill &amp; Plan Days
+            </div>
+            <div className="mt-0.5 text-sm font-extrabold text-slate-900">
+              {rupee(fullBillAmount)} · {totalPlanDays} days
+            </div>
+          </div>
+          <div>
+            <div className="text-[11px] font-medium text-slate-500">
+              Amount Paid Now
+            </div>
+            <div className="mt-0.5 text-sm font-extrabold text-emerald-700">
+              {rupee(entry.amount)}
+            </div>
+          </div>
+          <div>
+            <div className="text-[11px] font-medium text-slate-500">
+              Remaining Balance (Pending)
+            </div>
+            <div
+              className={cn(
+                "mt-0.5 text-sm font-extrabold",
+                remainingPendingBalance > 0 ? "text-amber-700" : "text-emerald-700"
+              )}
+            >
+              {rupee(remainingPendingBalance)}
+            </div>
+          </div>
+          <div>
+            <div className="text-[11px] font-medium text-slate-500">
+              Days Covered by This Payment
+            </div>
+            <div className="mt-0.5 text-sm font-extrabold text-primary">
+              ~{autoSplit.paidDaysCovered} / {totalPlanDays} days
+              <span className="ml-1 text-[11px] font-semibold text-slate-500">
+                (~{autoSplit.paidBoxesCovered} / {initialBoxes} boxes)
+              </span>
+            </div>
+          </div>
+        </div>
+
         <EditableAllocationPreview
-          boxes={initialBoxes}
+          boxes={autoSplit.isPartialPayment ? autoSplit.paidBoxesCovered : initialBoxes}
           targetAmount={Number(entry.amount || 0)}
           autoSplit={autoSplit}
           foodOpenPct={data.settings.foodOpenPct}

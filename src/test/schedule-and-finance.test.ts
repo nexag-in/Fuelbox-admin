@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   calculatePaymentSplit,
+  calculateProRataPaymentSplit,
   DEFAULT_ALLOCATION_SETTINGS,
   isProfitLinkedExpenseFor,
   PROFIT_CATEGORIES,
@@ -937,5 +938,66 @@ describe("Schedule Carry-Forward & 70/30 Financial Split", () => {
         nowMs
       ).label
     ).toBe("Reverted / Cancelled");
+  });
+
+  it("allocates partial payments pro-rata by days covered so total allocated strictly equals amount paid", () => {
+    // Example 1: Full bill ₹10,000 for 30 days (30 boxes), client pays ₹3,000 now => 9 days covered
+    const ex1 = calculateProRataPaymentSplit({
+      amountPaid: 3000,
+      fullBillAmount: 10000,
+      totalPlanDays: 30,
+      totalBoxes: 30,
+      productRate: 20,
+      deliveryRate: 8,
+      kitchenRate: 5,
+      profitRate: 100,
+      foodOpenPct: 70,
+      foodReservePct: 30,
+    });
+    expect(ex1.isPartialPayment).toBe(true);
+    expect(ex1.paidDaysCovered).toBe(9);
+    expect(ex1.productAmount).toBe(180);
+    expect(ex1.deliveryAmount).toBe(72);
+    expect(ex1.kitchenAmount).toBe(45);
+    expect(ex1.profitAmount).toBe(900);
+    expect(ex1.foodTotalAmount).toBe(1803);
+    expect(
+      Math.round(
+        (ex1.productAmount +
+          ex1.deliveryAmount +
+          ex1.kitchenAmount +
+          ex1.profitAmount +
+          ex1.foodOpenAmount +
+          ex1.foodReserveAmount) *
+          100
+      ) / 100
+    ).toBe(3000);
+
+    // Example 2: Full bill ₹7,410 for 26 days (26 boxes), client pays ₹2,000 now => strict cap to ₹2,000
+    const ex2 = calculateProRataPaymentSplit({
+      amountPaid: 2000,
+      fullBillAmount: 7410,
+      totalPlanDays: 26,
+      totalBoxes: 26,
+      productRate: 20,
+      deliveryRate: 8,
+      kitchenRate: 5,
+      profitRate: 100,
+      foodOpenPct: 70,
+      foodReservePct: 30,
+    });
+    expect(ex2.isPartialPayment).toBe(true);
+    expect(ex2.paidDaysCovered).toBe(7.02);
+    const ex2Sum =
+      Math.round(
+        (ex2.productAmount +
+          ex2.deliveryAmount +
+          ex2.kitchenAmount +
+          ex2.profitAmount +
+          ex2.foodOpenAmount +
+          ex2.foodReserveAmount) *
+          100
+      ) / 100;
+    expect(ex2Sum).toBe(2000);
   });
 });
