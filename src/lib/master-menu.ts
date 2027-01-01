@@ -476,6 +476,21 @@ const makeRice = (id: string) =>
     rawMaterialKey: "Rice",
   });
 
+const makePlainChapathi = (id: string) =>
+  makeIng({
+    id,
+    name: "Plain Chapathi",
+    qty: 2,
+    unit: "pcs",
+    pricingMode: "per_unit",
+    baseCost: 20,
+    unitCost: 10,
+    costLabel: "₹10/pc",
+    macroRole: "carb",
+    minQty: 2,
+    maxQty: 3,
+  });
+
 const makeSweetPotato = (id: string) =>
   makeIng({
     id,
@@ -845,11 +860,11 @@ const RAW_MASTER_MENU: MasterMeal[] = [
     dayIndex: 3,
     meal: "lunch",
     mealLabel: "Lunch",
-    title: "Rice & Soya Meal",
+    title: "Plain Chapathi & Soya Meal",
     baseCost: 80,
     macros: { protein: 0, carbs: 0, fiber: 0, fat: 0, calories: 0 },
     ingredients: [
-      makeRice("wed-l-rice"),
+      makePlainChapathi("wed-l-chapathi"),
       makeSoya("wed-l-soya"),
       makeVegetables("wed-l-veg"),
       makeFruits("wed-l-fruits"),
@@ -1085,19 +1100,7 @@ const RAW_MASTER_MENU: MasterMeal[] = [
     baseCost: 68,
     macros: { protein: 0, carbs: 0, fiber: 0, fat: 0, calories: 0 },
     ingredients: [
-      makeIng({
-        id: "sat-d-chapathi",
-        name: "Plain Chapathi",
-        qty: 2,
-        unit: "pcs",
-        pricingMode: "per_unit",
-        baseCost: 20,
-        unitCost: 10,
-        costLabel: "₹10/pc",
-        macroRole: "carb",
-        minQty: 2,
-        maxQty: 3,
-      }),
+      makePlainChapathi("sat-d-chapathi"),
       makeWholeEgg("sat-d-egg", 1, 1, 2),
       makeChanna("sat-d-channa"),
       makeFruits("sat-d-fruits"),

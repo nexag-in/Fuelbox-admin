@@ -2,7 +2,7 @@ import React from "react";
 import fuelboxLogo from "@/assets/sticker-logo.png";
 import { getDisplayIngredients, type MealType } from "@/lib/master-menu";
 import type { ScaledMeal } from "@/lib/scaling";
-import { slotBoxCount, type MealSlot } from "@/lib/schedule";
+import { slotBoxCount, type MealSlot, type Schedule } from "@/lib/schedule";
 
 export const TFB_STICKER_PHONE = "+91 78100 29931";
 export const TFB_STICKER_TAGLINE = "FUEL YOUR DECISION";
@@ -55,10 +55,15 @@ export function formatStickerIngredientsLine(meal: ScaledMeal): string {
 export function expandMenuForPerBoxStickers(
   scaledMenu: ScaledMeal[],
   meals?: MealSlot[] | null,
-  mealBoxCounts?: Partial<Record<MealType, number>>
+  mealBoxCounts?: Partial<Record<MealType, number>>,
+  schedule?: Schedule
 ): { meal: ScaledMeal; boxNumber?: number; boxTotal?: number }[] {
   const out: { meal: ScaledMeal; boxNumber?: number; boxTotal?: number }[] = [];
-  for (const m of scaledMenu) {
+  const filteredMenu =
+    schedule === "mon_to_fri"
+      ? scaledMenu.filter((m) => m.day !== "Saturday")
+      : scaledMenu;
+  for (const m of filteredMenu) {
     const fromSlot = meals?.find((s) => s.meal.toLowerCase() === m.meal);
     const count =
       mealBoxCounts?.[m.meal] != null

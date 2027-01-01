@@ -32,6 +32,7 @@ import {
   kitchenMealsForDay,
   todayISO,
   type MealSlot,
+  type Schedule,
 } from "@/lib/schedule";
 import type { StaffSession, TfbData } from "@/lib/supabase-data";
 import { Badge, Button, Card, StatCard } from "@/components/ui";
@@ -183,6 +184,7 @@ function ProductBoxesAndStickers({ data }: { data: TfbData }) {
       meals: string[];
       mealsSlots: MealSlot[];
       scaledMenu: any[];
+      schedule: Schedule;
     }[] = [];
     let b = 0;
     let l = 0;
@@ -224,6 +226,7 @@ function ProductBoxesAndStickers({ data }: { data: TfbData }) {
               boxes: m.plannedBoxes,
             })),
           scaledMenu: s.scaled_menu,
+          schedule: s.schedule,
         });
       }
     }
@@ -294,10 +297,12 @@ function ProductBoxesAndStickers({ data }: { data: TfbData }) {
                       goal: row.goal,
                       meals: row.mealsSlots,
                       scaledMenu: row.scaledMenu,
+                      schedule: row.schedule,
                     })
                   }
                 >
-                  <Download className="h-3.5 w-3.5" /> Print 6-Day Stickers PDF
+                  <Download className="h-3.5 w-3.5" /> Print{" "}
+                  {row.schedule === "mon_to_fri" ? "5-Day" : "6-Day"} Stickers PDF
                 </Button>
               </div>
             ))

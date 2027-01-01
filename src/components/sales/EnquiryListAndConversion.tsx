@@ -186,6 +186,7 @@ export function EnquiryListAndConversion({
         scaledMenu: menuForStickers,
         meals: enq.meals,
         mealBoxCounts,
+        schedule: enq.schedule,
       });
       toast.success(`Downloaded stickers PDF for ${enq.name}.`);
     } catch (e: any) {

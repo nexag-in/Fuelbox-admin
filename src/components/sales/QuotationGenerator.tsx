@@ -1249,9 +1249,18 @@ export function QuotationGenerator({
           time: mealTimes[m],
           boxes: customerType === "box" ? mealBoxCounts[m] || 1 : 1,
         })),
-        activeBoxCountsParam
+        activeBoxCountsParam,
+        schedule
       ),
-    [scaledMenu, selectedMeals, mealTimes, customerType, mealBoxCounts, activeBoxCountsParam]
+    [
+      scaledMenu,
+      selectedMeals,
+      mealTimes,
+      customerType,
+      mealBoxCounts,
+      activeBoxCountsParam,
+      schedule,
+    ]
   );
 
   function toggleMeal(meal: MealType) {
@@ -1508,6 +1517,7 @@ export function QuotationGenerator({
           scaledMenu,
           meals: mealSlots,
           mealBoxCounts: activeBoxCountsParam,
+          schedule,
         });
       }
 
@@ -1610,6 +1620,7 @@ export function QuotationGenerator({
           scaledMenu,
           meals: mealSlots,
           mealBoxCounts: activeBoxCountsParam,
+          schedule,
         });
         toast.success(
           `Saved to Supabase Enquiries & downloaded "The Fuel Box - ${name.trim()} Quotation & Stickers.pdf"`
@@ -2414,6 +2425,8 @@ export function QuotationGenerator({
                               onClick={() => {
                                 handlePlanTypeChange("package");
                                 setPackageDays(d);
+                                if (d === 22) setNormalSchedule("mon_to_fri");
+                                if (d === 26) setNormalSchedule("mon_to_sat");
                               }}
                               className={`rounded-lg border px-2 py-0.5 text-[11px] font-bold transition ${
                                 planType === "package" && packageDays === d
@@ -3042,7 +3055,7 @@ export function QuotationGenerator({
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b pb-3">
             <div>
               <h3 className="text-base font-bold">
-                Scaled 6-Day Menu, Client Quotation & Stickers
+                Scaled {schedule === "mon_to_fri" ? "5-Day (Mon–Fri)" : "6-Day"} Menu, Client Quotation &amp; Stickers
               </h3>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -3986,7 +3999,10 @@ export function QuotationGenerator({
 
               {/* Day-by-Day Internal Cost Breakdown (Each Day with Breakfast, Lunch & Dinner) */}
               <div className="space-y-3">
-                {DAYS_OF_WEEK.map((day) => {
+                {(schedule === "mon_to_fri"
+                  ? DAYS_OF_WEEK.slice(0, 5)
+                  : DAYS_OF_WEEK
+                ).map((day) => {
                   const dayRows = internalAllMealsMenu.filter(
                     (r) => r.mealObj.day === day
                   );
@@ -4190,6 +4206,7 @@ export function QuotationGenerator({
                       scaledMenu,
                       meals: buildMealSlots(),
                       mealBoxCounts: activeBoxCountsParam,
+                      schedule,
                     })
                   }
                 >

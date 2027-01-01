@@ -918,5 +918,31 @@ describe("Scientific BMI, BMR/TDEE, Strict 33.33% Split & Dual-Constraint Scalin
       "2/3",
       "3/3",
     ]);
+
+    const monFriStickers = expandMenuForPerBoxStickers(
+      manualMenu,
+      [
+        { meal: "Breakfast", time: "07:30 AM" },
+        { meal: "Lunch", time: "12:30 PM" },
+        { meal: "Dinner", time: "07:30 PM" },
+      ],
+      undefined,
+      "mon_to_fri"
+    );
+    expect(monFriStickers.some((s) => s.meal.day === "Saturday")).toBe(false);
+    expect(monFriStickers).toHaveLength(15);
+
+    const monSatStickers = expandMenuForPerBoxStickers(
+      manualMenu,
+      [
+        { meal: "Breakfast", time: "07:30 AM" },
+        { meal: "Lunch", time: "12:30 PM" },
+        { meal: "Dinner", time: "07:30 PM" },
+      ],
+      undefined,
+      "mon_to_sat"
+    );
+    expect(monSatStickers.some((s) => s.meal.day === "Saturday")).toBe(true);
+    expect(monSatStickers).toHaveLength(18);
   });
 });

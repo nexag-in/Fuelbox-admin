@@ -25,7 +25,7 @@ import {
 } from "@/components/shared/StickerCard";
 import type { MealType } from "./master-menu";
 import type { ScaledMeal, ThreeTierPlanPrices } from "./scaling";
-import type { MealSlot } from "./schedule";
+import type { MealSlot, Schedule } from "./schedule";
 
 export interface ClientQuotationPdfInput {
   customerName: string;
@@ -629,6 +629,7 @@ export async function generateCustomerStickersPdfBytes(params: {
   scaledMenu: ScaledMeal[];
   meals?: MealSlot[];
   mealBoxCounts?: Partial<Record<MealType, number>>;
+  schedule?: Schedule;
 }): Promise<Uint8Array> {
   const logoImg = await loadHtmlImage(fuelboxLogoUrl);
   const doc = new jsPDF({ unit: "pt", format: "a4" });
@@ -644,7 +645,8 @@ export async function generateCustomerStickersPdfBytes(params: {
   const expanded = expandMenuForPerBoxStickers(
     params.scaledMenu,
     params.meals,
-    params.mealBoxCounts
+    params.mealBoxCounts,
+    params.schedule
   );
 
   expanded.forEach(({ meal, boxNumber, boxTotal }, idx) => {
@@ -814,6 +816,7 @@ export async function downloadCustomerStickersPdf(params: {
   scaledMenu: ScaledMeal[];
   meals?: MealSlot[];
   mealBoxCounts?: Partial<Record<MealType, number>>;
+  schedule?: Schedule;
 }) {
   const bytes = await generateCustomerStickersPdfBytes(params);
   const copy = new Uint8Array(bytes.byteLength);
@@ -839,6 +842,7 @@ export async function downloadClientQuotationWithStickersPdf(
     scaledMenu: ScaledMeal[];
     meals?: MealSlot[];
     mealBoxCounts?: Partial<Record<MealType, number>>;
+    schedule?: Schedule;
   }
 ) {
   const [quotationBytes, stickersBytes] = await Promise.all([
@@ -850,6 +854,7 @@ export async function downloadClientQuotationWithStickersPdf(
       scaledMenu: params.scaledMenu,
       meals: params.meals,
       mealBoxCounts: params.mealBoxCounts,
+      schedule: params.schedule,
     }),
   ]);
 

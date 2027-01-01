@@ -4111,6 +4111,7 @@ function ClientMenuModal({
                   phone: client.phone,
                   goal: sub.goal,
                   meals: sub.meals,
+                  schedule: sub.schedule,
                   scaledMenu: menuItems.filter(
                     (m) =>
                       visibleDays.includes(m.day) && activeMealTypes.has(m.meal)
