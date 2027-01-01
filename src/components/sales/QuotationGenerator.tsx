@@ -58,6 +58,7 @@ import {
 } from "@/lib/master-menu";
 import {
   downloadClientQuotationPdf,
+  downloadClientQuotationWithStickersPdf,
   downloadCustomerStickersPdf,
 } from "@/lib/pdf-export";
 import {
@@ -163,6 +164,8 @@ interface NewLeadDraftState {
   customMealTargets?: Partial<Record<MealType, Partial<TargetMacrosInput>>>;
   planType?: "trial" | "package";
   trialDays?: number;
+  packageDays?: number;
+  normalSchedule?: Schedule;
   boxSchedule?: Schedule;
   startDate?: string;
   totalBoxesInput?: number;
@@ -333,6 +336,12 @@ export function QuotationGenerator({
   const [trialDays, setTrialDays] = useState<number>(
     initialDraft?.trialDays ?? 6
   );
+  const [packageDays, setPackageDays] = useState<number>(
+    initialDraft?.packageDays ?? 26
+  );
+  const [normalSchedule, setNormalSchedule] = useState<Schedule>(
+    initialDraft?.normalSchedule ?? "mon_to_sat"
+  );
   const [boxSchedule, setBoxSchedule] = useState<Schedule>(
     initialDraft?.boxSchedule ?? "mon_to_sat"
   );
@@ -369,14 +378,10 @@ export function QuotationGenerator({
           )
         )
       : effectivePlanType === "trial"
-        ? trialDays
-        : 26;
+        ? Math.max(1, trialDays)
+        : Math.max(1, packageDays);
   const schedule: Schedule =
-    customerType === "box"
-      ? boxSchedule
-      : effectivePlanType === "trial" && trialDays <= 5
-        ? "mon_to_fri"
-        : "mon_to_sat";
+    customerType === "box" ? boxSchedule : normalSchedule;
   const boxEndDate = useMemo(
     () => computeEndDate(startDate, durationDays, schedule),
     [startDate, durationDays, schedule]
@@ -492,6 +497,8 @@ export function QuotationGenerator({
     setCustomMealTargets({});
     setPlanType("package");
     setTrialDays(6);
+    setPackageDays(26);
+    setNormalSchedule("mon_to_sat");
     setBoxSchedule("mon_to_sat");
     setStartDate(todayISO());
     setTotalBoxesInput(26);
@@ -603,8 +610,14 @@ export function QuotationGenerator({
     setPlanType(
       nextCustType === "box" ? "package" : editingEnquiryRecord.plan_type
     );
-    setTrialDays(editingEnquiryRecord.duration_days || 6);
-    setBoxSchedule(editingEnquiryRecord.schedule || "mon_to_sat");
+    const loadedSched = editingEnquiryRecord.schedule || "mon_to_sat";
+    setNormalSchedule(loadedSched);
+    if (editingEnquiryRecord.plan_type === "trial") {
+      setTrialDays(editingEnquiryRecord.duration_days || 6);
+    } else {
+      setPackageDays(editingEnquiryRecord.duration_days || (loadedSched === "mon_to_fri" ? 22 : 26));
+    }
+    setBoxSchedule(loadedSched);
     const loadedDaily = parsedMeals.reduce(
       (s, m) => s + (nextCustType === "box" ? nextCounts[m] : 1),
       0
@@ -670,6 +683,8 @@ export function QuotationGenerator({
       customMealTargets,
       planType,
       trialDays,
+      packageDays,
+      normalSchedule,
       boxSchedule,
       startDate,
       totalBoxesInput,
@@ -719,6 +734,8 @@ export function QuotationGenerator({
     customMealTargets,
     planType,
     trialDays,
+    packageDays,
+    normalSchedule,
     boxSchedule,
     startDate,
     totalBoxesInput,
@@ -1324,13 +1341,6 @@ export function QuotationGenerator({
     return true;
   }
 
-  function handleCreateQuotationPreview() {
-    if (!validateLeadNameAndPhone()) return;
-    setShowPreview(true);
-    setPreviewMode("client");
-    toast.success("Quotation & 6-Day Scaled Menu preview generated.");
-  }
-
   async function handleSaveEditedEnquiry() {
     if (!editingEnquiryRecord) return;
     if (!validateLeadNameAndPhone()) return;
@@ -1477,10 +1487,18 @@ export function QuotationGenerator({
 
       await qc.invalidateQueries({ queryKey: ["tfb-data"] });
       if (alsoStickers) {
-        await downloadCustomerStickersPdf({
+        await downloadClientQuotationWithStickersPdf({
           customerName: name.trim(),
+          age: effectiveAge,
+          heightCm,
+          weightKg,
           phone: phone.trim(),
+          address: address.trim(),
+          location: location.trim(),
           goal,
+          dietPreference,
+          selectedMeals,
+          planMatrix,
           scaledMenu,
           meals: mealSlots,
           mealBoxCounts: activeBoxCountsParam,
@@ -1568,34 +1586,44 @@ export function QuotationGenerator({
 
       await qc.invalidateQueries({ queryKey: ["tfb-data"] });
 
-      await downloadClientQuotationPdf({
-        customerName: name.trim(),
-        age: effectiveAge,
-        heightCm,
-        weightKg,
-        phone: phone.trim(),
-        address: address.trim(),
-        location: location.trim(),
-        goal,
-        dietPreference,
-        selectedMeals,
-        planMatrix,
-      });
-
       if (alsoStickers) {
-        await downloadCustomerStickersPdf({
+        await downloadClientQuotationWithStickersPdf({
           customerName: name.trim(),
+          age: effectiveAge,
+          heightCm,
+          weightKg,
           phone: phone.trim(),
+          address: address.trim(),
+          location: location.trim(),
           goal,
+          dietPreference,
+          selectedMeals,
+          planMatrix,
           scaledMenu,
           meals: mealSlots,
           mealBoxCounts: activeBoxCountsParam,
         });
+        toast.success(
+          `Saved to Supabase Enquiries & downloaded "The Fuel Box - ${name.trim()} Quotation & Stickers.pdf"`
+        );
+      } else {
+        await downloadClientQuotationPdf({
+          customerName: name.trim(),
+          age: effectiveAge,
+          heightCm,
+          weightKg,
+          phone: phone.trim(),
+          address: address.trim(),
+          location: location.trim(),
+          goal,
+          dietPreference,
+          selectedMeals,
+          planMatrix,
+        });
+        toast.success(
+          `Saved to Supabase Enquiries & downloaded "The Fuel Box - ${name.trim()} Quotation.pdf"`
+        );
       }
-
-      toast.success(
-        `Saved to Supabase Enquiries & downloaded "The Fuel Box - ${name.trim()} Quotation.pdf"`
-      );
       resetAllFormFields();
       onSaved?.();
     } catch (e: any) {
@@ -2117,10 +2145,10 @@ export function QuotationGenerator({
               </div>
             )}
 
-            <div className="mt-5 grid gap-4 border-t pt-4 sm:grid-cols-2">
+            <div className="mt-5 space-y-5 border-t pt-4">
               <div>
-                <div className="mb-2 flex items-center justify-between">
-                  <label className="text-xs font-semibold text-muted-foreground">
+                <div className="mb-2.5 flex items-center justify-between">
+                  <label className="text-xs font-bold uppercase tracking-wider text-muted-foreground">
                     {customerType === "box"
                       ? "Meal Slots, Boxes / Day & Times"
                       : "Meal Slots & Delivery Times"}
@@ -2132,19 +2160,21 @@ export function QuotationGenerator({
                         checked={customizeSplit}
                         onChange={(e) => setCustomizeSplit(e.target.checked)}
                       />
-                      Customize
+                      Customize Per-Meal Targets
                     </label>
                   )}
                 </div>
-                <div className="space-y-2">
+                <div className="grid gap-2.5 sm:grid-cols-3">
                   {(["breakfast", "lunch", "dinner"] as MealType[]).map((m) => {
                     const checked = selectedMeals.includes(m);
                     return (
                       <div
                         key={m}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2"
+                        className={`flex flex-wrap items-center justify-between gap-1.5 rounded-xl border px-2.5 py-2 transition ${
+                          checked ? "border-primary/40 bg-card shadow-2xs" : "bg-muted/30 opacity-75"
+                        }`}
                       >
-                        <label className="flex cursor-pointer items-center gap-2 text-sm font-semibold">
+                        <label className="flex cursor-pointer items-center gap-1.5 text-xs font-bold">
                           <input
                             type="checkbox"
                             checked={checked}
@@ -2168,7 +2198,7 @@ export function QuotationGenerator({
                                   }))
                                 }
                                 title="Boxes per day for this slot"
-                                className="w-14 rounded-lg border px-1.5 py-1 text-center text-xs font-bold text-primary disabled:opacity-40"
+                                className="w-12 rounded-lg border px-1 py-1 text-center text-xs font-bold text-primary disabled:opacity-40"
                               />
                               <span className="text-[10px] font-semibold text-muted-foreground">
                                 box/d
@@ -2181,7 +2211,7 @@ export function QuotationGenerator({
                               setMealTimes({ ...mealTimes, [m]: e.target.value })
                             }
                             disabled={!checked}
-                            className="w-24 rounded-lg border px-2 py-1 text-xs disabled:opacity-40"
+                            className="w-20 rounded-lg border bg-card px-2 py-1 text-xs disabled:opacity-40"
                           />
                         </div>
                       </div>
@@ -2190,16 +2220,16 @@ export function QuotationGenerator({
                 </div>
               </div>
 
-              <div className="space-y-3">
+              <div className="space-y-4">
                 {customerType === "box" ? (
-                  <div className="space-y-2.5 rounded-xl border bg-muted/30 p-3">
+                  <div className="space-y-3 rounded-2xl border bg-muted/25 p-4">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-bold text-primary">
                         Direct Box Plan (No 6d Trial)
                       </span>
                       <Badge variant="amber">{dailyBoxes} boxes / day</Badge>
                     </div>
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid gap-3 sm:grid-cols-4">
                       <div>
                         <label className="text-[11px] font-semibold text-muted-foreground">
                           Total Boxes
@@ -2221,14 +2251,12 @@ export function QuotationGenerator({
                         <select
                           value={boxSchedule}
                           onChange={(e) => setBoxSchedule(e.target.value as Schedule)}
-                          className="mt-1 w-full rounded-xl border bg-card px-2 py-1.5 text-xs font-semibold"
+                          className="mt-1 w-full rounded-xl border bg-card px-2.5 py-2 text-xs font-semibold"
                         >
                           <option value="mon_to_sat">Mon–Sat</option>
                           <option value="mon_to_fri">Mon–Fri</option>
                         </select>
                       </div>
-                    </div>
-                    <div className="grid grid-cols-2 gap-2">
                       <div>
                         <label className="text-[11px] font-semibold text-muted-foreground">
                           Start Date
@@ -2237,14 +2265,14 @@ export function QuotationGenerator({
                           type="date"
                           value={startDate}
                           onChange={(e) => setStartDate(e.target.value)}
-                          className="mt-1 w-full rounded-xl border bg-card px-2 py-1.5 text-xs"
+                          className="mt-1 w-full rounded-xl border bg-card px-2.5 py-1.5 text-xs"
                         />
                       </div>
-                      <div className="rounded-xl bg-card px-2.5 py-1.5 text-xs">
+                      <div className="rounded-xl border bg-card px-3 py-1.5 text-xs">
                         <div className="text-[10px] text-muted-foreground">
                           Auto Days &amp; End Date
                         </div>
-                        <div className="font-bold text-foreground">
+                        <div className="mt-0.5 font-bold text-foreground">
                           {durationDays} Days → {ddmmyyyy(boxEndDate)}
                         </div>
                       </div>
@@ -2263,7 +2291,7 @@ export function QuotationGenerator({
                             setTotalBoxesInput(preset.d * dailyBoxes);
                             setBoxSchedule(preset.sched);
                           }}
-                          className={`rounded-lg border px-2 py-0.5 font-semibold ${
+                          className={`rounded-lg border px-2.5 py-1 font-semibold ${
                             totalBoxesInput === preset.d * dailyBoxes &&
                             boxSchedule === preset.sched
                               ? "border-primary bg-primary/10 text-primary"
@@ -2276,236 +2304,136 @@ export function QuotationGenerator({
                     </div>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="text-xs font-semibold text-muted-foreground">
-                        Trial Days (Default 6)
-                      </label>
-                      <input
-                        type="number"
-                        min={1}
-                        max={26}
-                        value={trialDays}
-                        onChange={(e) =>
-                          setTrialDays(
-                            Math.max(1, Math.min(26, Number(e.target.value) || 6))
-                          )
-                        }
-                        className="mt-1 w-full rounded-xl border bg-card px-3 py-2 text-sm font-bold text-primary"
-                      />
+                  <div className="space-y-3 rounded-2xl border bg-muted/25 p-4">
+                    {/* Primary Enquiry Plan: Trial, 22d (Mon-Fri), 26d (Mon-Sat) + Editable Days */}
+                    <div className="grid gap-3 sm:grid-cols-[1fr_auto]">
+                      <div>
+                        <label className="text-xs font-semibold text-muted-foreground">
+                          Primary Enquiry Plan
+                        </label>
+                        <div className="mt-1.5 flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handlePlanTypeChange("trial");
+                              setNormalSchedule(trialDays <= 5 ? "mon_to_fri" : "mon_to_sat");
+                            }}
+                            className={`whitespace-nowrap rounded-xl border px-3.5 py-2 text-xs font-bold transition ${
+                              planType === "trial"
+                                ? "border-primary bg-primary text-primary-foreground shadow-xs"
+                                : "bg-card text-foreground hover:bg-muted/50"
+                            }`}
+                          >
+                            {trialDays}d Trial
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handlePlanTypeChange("package");
+                              setNormalSchedule("mon_to_fri");
+                              setPackageDays(22);
+                            }}
+                            className={`whitespace-nowrap rounded-xl border px-3.5 py-2 text-xs font-bold transition ${
+                              planType === "package" && normalSchedule === "mon_to_fri"
+                                ? "border-primary bg-primary text-primary-foreground shadow-xs"
+                                : "bg-card text-foreground hover:bg-muted/50"
+                            }`}
+                          >
+                            22d Plan (Mon–Fri)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handlePlanTypeChange("package");
+                              setNormalSchedule("mon_to_sat");
+                              setPackageDays(26);
+                            }}
+                            className={`whitespace-nowrap rounded-xl border px-3.5 py-2 text-xs font-bold transition ${
+                              planType === "package" && normalSchedule === "mon_to_sat"
+                                ? "border-primary bg-primary text-primary-foreground shadow-xs"
+                                : "bg-card text-foreground hover:bg-muted/50"
+                            }`}
+                          >
+                            26d Plan (Mon–Sat)
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="sm:w-44">
+                        <label className="text-xs font-semibold text-muted-foreground">
+                          {planType === "trial"
+                            ? "Trial Days (Default 6)"
+                            : `Package Days (Default ${normalSchedule === "mon_to_fri" ? 22 : 26})`}
+                        </label>
+                        <div className="mt-1.5 flex items-center gap-1.5">
+                          <input
+                            type="number"
+                            min={1}
+                            max={90}
+                            value={planType === "trial" ? trialDays : packageDays}
+                            onChange={(e) => {
+                              const val = Math.max(
+                                1,
+                                Math.min(90, Number(e.target.value) || 1)
+                              );
+                              if (planType === "trial") {
+                                setTrialDays(val);
+                                setNormalSchedule(val <= 5 ? "mon_to_fri" : "mon_to_sat");
+                              } else {
+                                setPackageDays(val);
+                              }
+                            }}
+                            className="w-24 rounded-xl border border-primary/40 bg-card px-3 py-2 text-center text-sm font-extrabold text-primary focus:outline-none focus:ring-2 focus:ring-primary/30"
+                          />
+                          <span className="text-xs font-semibold text-muted-foreground">
+                            days
+                          </span>
+                        </div>
+                      </div>
                     </div>
-                    <div>
-                      <label className="text-xs font-semibold text-muted-foreground">
-                        Primary Enquiry Plan
-                      </label>
-                      <div className="mt-1 grid grid-cols-2 gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => handlePlanTypeChange("trial")}
-                          className={`rounded-xl border py-2 text-xs font-semibold ${planType === "trial"
-                            ? "border-primary bg-primary text-primary-foreground"
-                            : "bg-card text-foreground"
+
+                    {/* Quick Custom Day Chips + Summary Bar */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-card px-3.5 py-2.5 text-xs">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] font-semibold text-muted-foreground">
+                          Quick Days:
+                        </span>
+                        {[20, 22, 26, 30].map((d) => (
+                          <button
+                            key={d}
+                            type="button"
+                            onClick={() => {
+                              handlePlanTypeChange("package");
+                              setPackageDays(d);
+                            }}
+                            className={`rounded-lg border px-2 py-0.5 text-[11px] font-bold transition ${
+                              planType === "package" && packageDays === d
+                                ? "border-primary bg-primary/10 text-primary"
+                                : "bg-muted/40 text-muted-foreground hover:text-foreground"
                             }`}
-                        >
-                          {trialDays}d Trial
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handlePlanTypeChange("package")}
-                          className={`rounded-xl border py-2 text-xs font-semibold ${planType === "package"
-                            ? "border-primary bg-primary text-primary-foreground"
-                            : "bg-card text-foreground"
-                            }`}
-                        >
-                          26d Plan
-                        </button>
+                          >
+                            {d}d
+                          </button>
+                        ))}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
+                        <span>
+                          Selected:{" "}
+                          <strong className="text-foreground">
+                            {durationDays} Days ({planType === "trial" ? "Trial" : "Package"} ·{" "}
+                            {schedule === "mon_to_fri" ? "Mon–Fri" : "Mon–Sat"})
+                          </strong>
+                        </span>
+                        <span>
+                          {ddmmyyyy(startDate)} →{" "}
+                          <strong className="text-primary">{ddmmyyyy(boxEndDate)}</strong>
+                        </span>
                       </div>
                     </div>
                   </div>
                 )}
-
-                {/* Live Pricing Summary Matrix */}
-                {customerType === "box" ? (
-                  <div className="overflow-hidden rounded-xl border bg-card text-xs">
-                    <table className="w-full text-right">
-                      <thead>
-                        <tr className="border-b bg-forest text-[10px] uppercase text-forest-foreground">
-                          <th className="p-2 text-left">Meal</th>
-                          <th className="p-2">Boxes/Day</th>
-                          <th className="p-2">Plan Boxes</th>
-                          <th className="p-2">Rate/Box</th>
-                          <th className="p-2">Plan Total</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {boxPlanBreakdown.map((row) => (
-                          <tr key={row.mealType} className="border-b last:border-0">
-                            <td className="p-2 text-left font-medium">
-                              {row.mealName}
-                            </td>
-                            <td className="p-2 font-semibold">{row.boxesPerDay}</td>
-                            <td className="p-2 font-semibold">
-                              {row.totalMealBoxes}
-                            </td>
-                            <td className="p-2 text-muted-foreground">
-                              {rupee(row.effectiveRatePerBox)}
-                            </td>
-                            <td className="p-2 font-bold">
-                              {rupee(row.planAmount)}
-                            </td>
-                          </tr>
-                        ))}
-                        <tr className="bg-accent/60 font-bold text-primary">
-                          <td className="p-2 text-left">
-                            Total ({durationDays}d Plan)
-                          </td>
-                          <td className="p-2">{dailyBoxes}/d</td>
-                          <td className="p-2">{pricing.totalBoxes}</td>
-                          <td className="p-2">{rupee(effectivePerBoxPrice)}</td>
-                          <td className="p-2">{rupee(effectiveOverallTotal)}</td>
-                        </tr>
-                      </tbody>
-                    </table>
-                    <div className="border-t bg-muted/30 px-2.5 py-1.5 text-[11px] text-muted-foreground">
-                      1-box/meal reference — 6d: <strong>{rupee(planMatrix.selectedTotal.trial)}</strong> · 22d (Mon–Fri): <strong>{rupee(planMatrix.selectedTotal.days22)}</strong> · 26d (Mon–Sat): <strong>{rupee(planMatrix.selectedTotal.days26)}</strong>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="overflow-hidden rounded-xl border bg-card text-xs">
-                    <table className="w-full text-right">
-                      <thead>
-                        <tr className="border-b bg-forest text-[10px] uppercase text-forest-foreground">
-                          <th className="p-2 text-left">Meal</th>
-                          <th className="p-2">{planMatrix.trialDays}-Day Trial</th>
-                          <th className="p-2">22 Days (Mon–Fri)</th>
-                          <th className="p-2">26 Days (Mon–Sat)</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {(
-                          [
-                            ["breakfast", "Breakfast", planMatrix.breakfast],
-                            ["lunch", "Lunch", planMatrix.lunch],
-                            ["dinner", "Dinner", planMatrix.dinner],
-                          ] as const
-                        )
-                          .filter(([key]) => planMatrix.selectedMeals.includes(key))
-                          .map(([key, lbl, vals]) => (
-                            <tr key={key} className="border-b last:border-0">
-                              <td className="p-2 text-left font-medium">{lbl}</td>
-                              <td className="p-2 font-semibold">{rupee(vals.trial)}</td>
-                              <td className="p-2 font-semibold">{rupee(vals.days22)}</td>
-                              <td className="p-2 font-semibold">{rupee(vals.days26)}</td>
-                            </tr>
-                          ))}
-                        <tr className="bg-accent/60 font-bold text-primary">
-                          <td className="p-2 text-left">
-                            {planMatrix.selectedMeals.length === 3
-                              ? "All 3 Meals"
-                              : `Total (${planMatrix.selectedMeals.map((m) => MEAL_LABEL_MAP[m]).join(" + ")})`}
-                          </td>
-                          <td className="p-2">{rupee(planMatrix.selectedTotal.trial)}</td>
-                          <td className="p-2">{rupee(planMatrix.selectedTotal.days22)}</td>
-                          <td className="p-2">{rupee(planMatrix.selectedTotal.days26)}</td>
-                        </tr>
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-
-                <div className="rounded-xl bg-muted/60 p-3 text-xs">
-                  <div className="font-semibold text-foreground">
-                    {!customizeSplit
-                      ? `Strict 33.33% Per-Meal Split (${selectedMeals.length} meal${selectedMeals.length > 1 ? "s" : ""} = ${Math.round((selectedMeals.length / 3) * 10000) / 100}% of daily target)`
-                      : `Customized Per-Meal Targets (${selectedMeals.length} meal${selectedMeals.length > 1 ? "s" : ""})`}
-                  </div>
-                  <div className="mt-1 flex flex-wrap gap-2 text-muted-foreground">
-                    {selectedMeals.map((m) => (
-                      <span key={m}>
-                        {MEAL_LABEL_MAP[m]}:{" "}
-                        <strong className="text-foreground">
-                          {perMealTargets[m].protein}g P · {perMealTargets[m].calories} kcal
-                        </strong>
-                      </span>
-                    ))}
-                  </div>
-                </div>
               </div>
             </div>
-
-            {customizeSplit && (
-              <div className="mt-4 rounded-xl border border-dashed bg-accent/40 p-3">
-                <div className="mb-2 text-xs font-bold text-primary">
-                  Custom Per-Meal Macro Assignment
-                </div>
-                <div className="grid gap-3 sm:grid-cols-3">
-                  {selectedMeals.map((m) => (
-                    <div key={m} className="rounded-xl bg-card p-2.5 shadow-xs">
-                      <div className="text-xs font-bold">{MEAL_LABEL_MAP[m]}</div>
-                      <div className="mt-1.5 grid grid-cols-3 gap-1.5">
-                        <div>
-                          <span className="text-[10px] text-muted-foreground">
-                            Protein (g)
-                          </span>
-                          <input
-                            type="number"
-                            value={perMealTargets[m].protein}
-                            onChange={(e) =>
-                              setCustomMealTargets((prev) => ({
-                                ...prev,
-                                [m]: {
-                                  ...prev[m],
-                                  protein: Number(e.target.value) || 0,
-                                },
-                              }))
-                            }
-                            className="w-full rounded-lg border px-2 py-1 text-xs font-semibold"
-                          />
-                        </div>
-                        <div>
-                          <span className="text-[10px] text-muted-foreground">
-                            Carbs (g)
-                          </span>
-                          <input
-                            type="number"
-                            value={perMealTargets[m].carbs}
-                            onChange={(e) =>
-                              setCustomMealTargets((prev) => ({
-                                ...prev,
-                                [m]: {
-                                  ...prev[m],
-                                  carbs: Number(e.target.value) || 0,
-                                },
-                              }))
-                            }
-                            className="w-full rounded-lg border px-2 py-1 text-xs font-semibold"
-                          />
-                        </div>
-                        <div>
-                          <span className="text-[10px] text-muted-foreground">
-                            Calories
-                          </span>
-                          <input
-                            type="number"
-                            value={perMealTargets[m].calories}
-                            onChange={(e) =>
-                              setCustomMealTargets((prev) => ({
-                                ...prev,
-                                [m]: {
-                                  ...prev[m],
-                                  calories: Number(e.target.value) || 0,
-                                },
-                              }))
-                            }
-                            className="w-full rounded-lg border px-2 py-1 text-xs font-semibold"
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
 
             <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t pt-4">
               <div className="text-xs text-muted-foreground">
@@ -2522,7 +2450,7 @@ export function QuotationGenerator({
           </Card>
         </div>
 
-        {/* Right: Internal Cost Engine */}
+        {/* Right: Internal Cost Engine -> Plan Pricing Summary (with Custom Macro Assignment on Click) */}
         <div className="space-y-5 xl:col-span-5">
           <Card className="p-5 shadow-card">
             <div className="mb-3 flex items-center justify-between">
@@ -2815,19 +2743,7 @@ export function QuotationGenerator({
                 </div>
               )}
 
-              <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3 text-xs text-amber-900">
-                Customer payments are NOT auto-split into Finance dashboards here. Open{" "}
-                <span className="font-bold">Finance → Convert</span> after saving to review Breakfast / Lunch / Dinner amounts and convert into Finance.
-              </div>
-
               <div className="flex flex-col gap-2 pt-1">
-                <Button
-                  size="lg"
-                  variant="outline"
-                  onClick={handleCreateQuotationPreview}
-                >
-                  <Eye className="h-4 w-4" /> Create Quotation / Preview
-                </Button>
                 {editingEnquiryRecord ? (
                   <Button
                     size="lg"
@@ -2851,7 +2767,7 @@ export function QuotationGenerator({
                       onClick={() => handleSaveDirectClientFlow(true)}
                       disabled={busy}
                     >
-                      <Sparkles className="h-4 w-4" /> Save Direct Client + Stickers
+                      <Sparkles className="h-4 w-4" /> Save Direct Client + Quotation &amp; Stickers (1 PDF)
                     </Button>
                   </>
                 ) : (
@@ -2869,13 +2785,232 @@ export function QuotationGenerator({
                       onClick={() => handleFinalQuotationAndDownload(true)}
                       disabled={busy}
                     >
-                      <Sparkles className="h-4 w-4" /> Download Quotation +{" "}
-                      {perBoxStickerItems.length} Stickers
+                      <Sparkles className="h-4 w-4" /> Download Quotation + Stickers (1 PDF)
                     </Button>
                   </>
                 )}
               </div>
             </div>
+          </Card>
+
+          {/* Plan Pricing Summary Matrix Card (After Internal Pricing Engine) */}
+          <Card className="p-5 shadow-card space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-[11px] font-semibold uppercase tracking-widest text-primary">
+                  Plan Matrix
+                </p>
+                <h2 className="text-base font-bold">
+                  {customerType === "box"
+                    ? "Box Plan Breakdown"
+                    : "Plan Pricing Summary"}
+                </h2>
+              </div>
+              <Badge variant="green">
+                {durationDays}d · {schedule === "mon_to_fri" ? "Mon–Fri" : "Mon–Sat"}
+              </Badge>
+            </div>
+
+            {customerType === "box" ? (
+              <div className="overflow-x-auto rounded-xl border bg-card text-xs">
+                <table className="w-full text-right">
+                  <thead>
+                    <tr className="border-b bg-forest text-[10px] uppercase text-forest-foreground">
+                      <th className="px-2.5 py-2 text-left">Meal</th>
+                      <th className="px-2 py-2">Box/d</th>
+                      <th className="px-2 py-2">Boxes</th>
+                      <th className="px-2 py-2">Rate</th>
+                      <th className="px-2.5 py-2">Total</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {boxPlanBreakdown.map((row) => (
+                      <tr key={row.mealType} className="border-b last:border-0">
+                        <td className="px-2.5 py-2 text-left font-medium">
+                          {row.mealName}
+                        </td>
+                        <td className="px-2 py-2 font-semibold">{row.boxesPerDay}</td>
+                        <td className="px-2 py-2 font-semibold">
+                          {row.totalMealBoxes}
+                        </td>
+                        <td className="px-2 py-2 text-muted-foreground tabular-nums">
+                          {rupee(row.effectiveRatePerBox)}
+                        </td>
+                        <td className="px-2.5 py-2 font-bold tabular-nums">
+                          {rupee(row.planAmount)}
+                        </td>
+                      </tr>
+                    ))}
+                    <tr className="bg-accent/60 font-bold text-primary">
+                      <td className="px-2.5 py-2 text-left">
+                        Total ({durationDays}d)
+                      </td>
+                      <td className="px-2 py-2">{dailyBoxes}/d</td>
+                      <td className="px-2 py-2">{pricing.totalBoxes}</td>
+                      <td className="px-2 py-2 tabular-nums">
+                        {rupee(effectivePerBoxPrice)}
+                      </td>
+                      <td className="px-2.5 py-2 tabular-nums">
+                        {rupee(effectiveOverallTotal)}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+                <div className="border-t bg-muted/30 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+                  1-box/meal ref — 6d: <strong>{rupee(planMatrix.selectedTotal.trial)}</strong> · 22d (Mon–Fri): <strong>{rupee(planMatrix.selectedTotal.days22)}</strong> · 26d (Mon–Sat): <strong>{rupee(planMatrix.selectedTotal.days26)}</strong>
+                </div>
+              </div>
+            ) : (
+              <div className="overflow-x-auto rounded-xl border bg-card text-xs">
+                <table className="w-full text-right">
+                  <thead>
+                    <tr className="border-b bg-forest text-[10px] uppercase text-forest-foreground">
+                      <th className="px-2.5 py-2 text-left">Meal</th>
+                      <th className="px-2 py-2 whitespace-nowrap">{planMatrix.trialDays}-Day Trial</th>
+                      <th className="px-2 py-2 whitespace-nowrap">22 Days (Mon–Fri)</th>
+                      <th className="px-2.5 py-2 whitespace-nowrap">26 Days (Mon–Sat)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(
+                      [
+                        ["breakfast", "Breakfast", planMatrix.breakfast],
+                        ["lunch", "Lunch", planMatrix.lunch],
+                        ["dinner", "Dinner", planMatrix.dinner],
+                      ] as const
+                    )
+                      .filter(([key]) => planMatrix.selectedMeals.includes(key))
+                      .map(([key, lbl, vals]) => (
+                        <tr key={key} className="border-b last:border-0">
+                          <td className="px-2.5 py-2 text-left font-medium">{lbl}</td>
+                          <td className="px-2 py-2 font-semibold tabular-nums whitespace-nowrap">
+                            {rupee(vals.trial)}
+                          </td>
+                          <td className="px-2 py-2 font-semibold tabular-nums whitespace-nowrap">
+                            {rupee(vals.days22)}
+                          </td>
+                          <td className="px-2.5 py-2 font-semibold tabular-nums whitespace-nowrap">
+                            {rupee(vals.days26)}
+                          </td>
+                        </tr>
+                      ))}
+                    <tr className="bg-accent/60 font-bold text-primary">
+                      <td className="px-2.5 py-2 text-left">
+                        {planMatrix.selectedMeals.length === 3
+                          ? "All 3 Meals"
+                          : `Total (${planMatrix.selectedMeals.map((m) => MEAL_LABEL_MAP[m]).join(" + ")})`}
+                      </td>
+                      <td className="px-2 py-2 tabular-nums whitespace-nowrap">
+                        {rupee(planMatrix.selectedTotal.trial)}
+                      </td>
+                      <td className="px-2 py-2 tabular-nums whitespace-nowrap">
+                        {rupee(planMatrix.selectedTotal.days22)}
+                      </td>
+                      <td className="px-2.5 py-2 tabular-nums whitespace-nowrap">
+                        {rupee(planMatrix.selectedTotal.days26)}
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+                {planType === "package" && durationDays !== 22 && durationDays !== 26 && (
+                  <div className="flex items-center justify-between border-t bg-primary/5 px-3 py-2 text-xs font-bold text-primary">
+                    <span>
+                      Custom Selected Plan ({durationDays} Days ·{" "}
+                      {schedule === "mon_to_fri" ? "Mon–Fri" : "Mon–Sat"})
+                    </span>
+                    <span className="tabular-nums">{rupee(effectiveOverallTotal)}</span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {customerType === "normal" && customizeSplit && (
+              <div className="space-y-2.5 border-t border-border/70 pt-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-primary">
+                    Custom Per-Meal Macro Assignment
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setCustomizeSplit(false)}
+                    className="text-[11px] font-semibold text-muted-foreground hover:text-foreground"
+                  >
+                    Hide
+                  </button>
+                </div>
+                <div className="grid gap-2">
+                  {selectedMeals.map((m) => (
+                    <div
+                      key={m}
+                      className="rounded-xl border border-dashed border-primary/35 bg-accent/35 p-2.5"
+                    >
+                      <div className="mb-1.5 text-xs font-bold text-foreground">
+                        {MEAL_LABEL_MAP[m]}
+                      </div>
+                      <div className="grid grid-cols-3 gap-2">
+                        <div>
+                          <span className="text-[10px] font-semibold text-muted-foreground">
+                            Protein (g)
+                          </span>
+                          <input
+                            type="number"
+                            value={perMealTargets[m].protein}
+                            onChange={(e) =>
+                              setCustomMealTargets((prev) => ({
+                                ...prev,
+                                [m]: {
+                                  ...prev[m],
+                                  protein: Number(e.target.value) || 0,
+                                },
+                              }))
+                            }
+                            className="mt-0.5 w-full rounded-lg border bg-card px-2 py-1 text-xs font-semibold"
+                          />
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-semibold text-muted-foreground">
+                            Carbs (g)
+                          </span>
+                          <input
+                            type="number"
+                            value={perMealTargets[m].carbs}
+                            onChange={(e) =>
+                              setCustomMealTargets((prev) => ({
+                                ...prev,
+                                [m]: {
+                                  ...prev[m],
+                                  carbs: Number(e.target.value) || 0,
+                                },
+                              }))
+                            }
+                            className="mt-0.5 w-full rounded-lg border bg-card px-2 py-1 text-xs font-semibold"
+                          />
+                        </div>
+                        <div>
+                          <span className="text-[10px] font-semibold text-muted-foreground">
+                            Calories
+                          </span>
+                          <input
+                            type="number"
+                            value={perMealTargets[m].calories}
+                            onChange={(e) =>
+                              setCustomMealTargets((prev) => ({
+                                ...prev,
+                                [m]: {
+                                  ...prev[m],
+                                  calories: Number(e.target.value) || 0,
+                                },
+                              }))
+                            }
+                            className="mt-0.5 w-full rounded-lg border bg-card px-2 py-1 text-xs font-semibold"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </Card>
         </div>
       </div>

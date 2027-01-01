@@ -622,14 +622,14 @@ async function loadHtmlImage(src: string): Promise<HTMLImageElement | null> {
   });
 }
 
-export async function downloadCustomerStickersPdf(params: {
+export async function generateCustomerStickersPdfBytes(params: {
   customerName: string;
   phone?: string;
   goal?: string;
   scaledMenu: ScaledMeal[];
   meals?: MealSlot[];
   mealBoxCounts?: Partial<Record<MealType, number>>;
-}) {
+}): Promise<Uint8Array> {
   const logoImg = await loadHtmlImage(fuelboxLogoUrl);
   const doc = new jsPDF({ unit: "pt", format: "a4" });
   const cardW = 252;
@@ -804,7 +804,78 @@ export async function downloadCustomerStickersPdf(params: {
     doc.roundedRect(x, y, cardW, cardH, 6, 6, "S");
   });
 
+  return new Uint8Array(doc.output("arraybuffer"));
+}
+
+export async function downloadCustomerStickersPdf(params: {
+  customerName: string;
+  phone?: string;
+  goal?: string;
+  scaledMenu: ScaledMeal[];
+  meals?: MealSlot[];
+  mealBoxCounts?: Partial<Record<MealType, number>>;
+}) {
+  const bytes = await generateCustomerStickersPdfBytes(params);
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const blob = new Blob([copy.buffer], { type: "application/pdf" });
+  const url = URL.createObjectURL(blob);
   const safeName =
     params.customerName.trim().replace(/[\\/:*?"<>|]/g, "") || "Customer";
-  doc.save(`The Fuel Box - ${safeName} Stickers.pdf`);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `The Fuel Box - ${safeName} Stickers.pdf`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+/**
+ * Combines the 12-page Client Quotation PDF AND the client's Meal Stickers into ONE single PDF download.
+ */
+export async function downloadClientQuotationWithStickersPdf(
+  params: ClientQuotationPdfInput & {
+    scaledMenu: ScaledMeal[];
+    meals?: MealSlot[];
+    mealBoxCounts?: Partial<Record<MealType, number>>;
+  }
+) {
+  const [quotationBytes, stickersBytes] = await Promise.all([
+    generateClientQuotationPdfBytes(params),
+    generateCustomerStickersPdfBytes({
+      customerName: params.customerName,
+      phone: params.phone,
+      goal: params.goal,
+      scaledMenu: params.scaledMenu,
+      meals: params.meals,
+      mealBoxCounts: params.mealBoxCounts,
+    }),
+  ]);
+
+  const mergedPdf = await PDFDocument.load(quotationBytes);
+  const stickersPdf = await PDFDocument.load(stickersBytes);
+  const stickerPages = await mergedPdf.copyPages(
+    stickersPdf,
+    stickersPdf.getPageIndices()
+  );
+  for (const page of stickerPages) {
+    mergedPdf.addPage(page);
+  }
+
+  const finalBytes = await mergedPdf.save();
+  const copy = new Uint8Array(finalBytes.byteLength);
+  copy.set(finalBytes);
+  const blob = new Blob([copy.buffer], { type: "application/pdf" });
+  const url = URL.createObjectURL(blob);
+  const safeName =
+    params.customerName.trim().replace(/[\\/:*?"<>|]/g, "") || "Customer";
+
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `The Fuel Box - ${safeName} Quotation & Stickers.pdf`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
