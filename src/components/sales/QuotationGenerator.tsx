@@ -618,6 +618,10 @@ export function QuotationGenerator({
       setPackageDays(editingEnquiryRecord.duration_days || (loadedSched === "mon_to_fri" ? 22 : 26));
     }
     setBoxSchedule(loadedSched);
+    setStartDate(
+      (editingEnquiryRecord.custom_meal_targets?.preferredStartDate as string) ||
+        todayISO()
+    );
     const loadedDaily = parsedMeals.reduce(
       (s, m) => s + (nextCustType === "box" ? nextCounts[m] : 1),
       0
@@ -1382,6 +1386,8 @@ export function QuotationGenerator({
           location: location.trim(),
           customerType,
           proteinPerBox,
+          preferredStartDate: startDate,
+          preferredEndDate: boxEndDate,
           ...(customerType === "box" && effectiveTotalBoxesOverride
             ? { totalBoxes: effectiveTotalBoxesOverride }
             : {}),
@@ -1563,6 +1569,8 @@ export function QuotationGenerator({
           location: location.trim(),
           customerType,
           proteinPerBox,
+          preferredStartDate: startDate,
+          preferredEndDate: boxEndDate,
           ...(customerType === "box" && effectiveTotalBoxesOverride
             ? { totalBoxes: effectiveTotalBoxesOverride }
             : {}),
@@ -2392,42 +2400,56 @@ export function QuotationGenerator({
                       </div>
                     </div>
 
-                    {/* Quick Custom Day Chips + Summary Bar */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-card px-3.5 py-2.5 text-xs">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[11px] font-semibold text-muted-foreground">
-                          Quick Days:
-                        </span>
-                        {[20, 22, 26, 30].map((d) => (
-                          <button
-                            key={d}
-                            type="button"
-                            onClick={() => {
-                              handlePlanTypeChange("package");
-                              setPackageDays(d);
-                            }}
-                            className={`rounded-lg border px-2 py-0.5 text-[11px] font-bold transition ${
-                              planType === "package" && packageDays === d
-                                ? "border-primary bg-primary/10 text-primary"
-                                : "bg-muted/40 text-muted-foreground hover:text-foreground"
-                            }`}
-                          >
-                            {d}d
-                          </button>
-                        ))}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
-                        <span>
+                    {/* Quick Custom Day Chips + Start Date / End Date Summary Bar */}
+                    <div className="space-y-2.5 rounded-xl border bg-card px-3.5 py-2.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] font-semibold text-muted-foreground">
+                            Quick Days:
+                          </span>
+                          {[20, 22, 26, 30].map((d) => (
+                            <button
+                              key={d}
+                              type="button"
+                              onClick={() => {
+                                handlePlanTypeChange("package");
+                                setPackageDays(d);
+                              }}
+                              className={`rounded-lg border px-2 py-0.5 text-[11px] font-bold transition ${
+                                planType === "package" && packageDays === d
+                                  ? "border-primary bg-primary/10 text-primary"
+                                  : "bg-muted/40 text-muted-foreground hover:text-foreground"
+                              }`}
+                            >
+                              {d}d
+                            </button>
+                          ))}
+                        </div>
+                        <span className="text-[11px] text-muted-foreground">
                           Selected:{" "}
                           <strong className="text-foreground">
                             {durationDays} Days ({planType === "trial" ? "Trial" : "Package"} ·{" "}
                             {schedule === "mon_to_fri" ? "Mon–Fri" : "Mon–Sat"})
                           </strong>
                         </span>
-                        <span>
-                          {ddmmyyyy(startDate)} →{" "}
-                          <strong className="text-primary">{ddmmyyyy(boxEndDate)}</strong>
-                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-2">
+                        <label className="flex items-center gap-2 text-[11px] font-semibold text-muted-foreground">
+                          <span>Start Date</span>
+                          <input
+                            type="date"
+                            value={startDate}
+                            onChange={(e) => setStartDate(e.target.value || todayISO())}
+                            className="rounded-lg border border-primary/30 bg-background px-2.5 py-1 text-xs font-semibold text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
+                          />
+                        </label>
+                        <div className="flex items-center gap-2 text-xs">
+                          <span className="text-[11px] text-muted-foreground">End Date:</span>
+                          <strong className="rounded-lg bg-primary/10 px-2.5 py-1 text-primary">
+                            {ddmmyyyy(boxEndDate)}
+                          </strong>
+                        </div>
                       </div>
                     </div>
                   </div>

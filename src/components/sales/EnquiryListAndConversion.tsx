@@ -372,11 +372,27 @@ export function EnquiryListAndConversion({
                     </td>
                     <td className="p-3 text-xs">
                       <div className="font-semibold capitalize">
-                        {enq.plan_type} ({enq.duration_days}d)
+                        {enq.plan_type} ({enq.duration_days}d ·{" "}
+                        {enq.schedule === "mon_to_fri" ? "Mon–Fri" : "Mon–Sat"})
                       </div>
                       <div className="text-muted-foreground">
                         {enq.meals.map((m) => m.meal).join(", ")}
                       </div>
+                      {(() => {
+                        const enqStart =
+                          (enq.custom_meal_targets?.preferredStartDate as string) ||
+                          enq.created_at.slice(0, 10);
+                        const enqEnd = computeEndDate(
+                          enqStart,
+                          enq.duration_days,
+                          enq.schedule
+                        );
+                        return (
+                          <div className="mt-0.5 text-[11px] font-medium text-primary">
+                            {ddmmyyyy(enqStart)} → {ddmmyyyy(enqEnd)}
+                          </div>
+                        );
+                      })()}
                     </td>
                     <td className="p-3 font-bold text-primary">
                       {rupee(enq.final_total_price)}
@@ -546,7 +562,9 @@ function ConvertEnquiryModal({
   const [durationDays, setDurationDays] = useState<number>(
     enquiry.duration_days
   );
-  const [startDate, setStartDate] = useState(todayISO());
+  const [startDate, setStartDate] = useState(
+    (enquiry.custom_meal_targets?.preferredStartDate as string) || todayISO()
+  );
   const [address, setAddress] = useState(enquiry.address || "");
 
   const [productRate, setProductRate] = useState<number>(
@@ -1320,6 +1338,12 @@ function EditEnquiryModal({
   const [planType, setPlanType] = useState<"trial" | "package">(enquiry.plan_type);
   const [durationDays, setDurationDays] = useState<number>(enquiry.duration_days);
   const [schedule, setSchedule] = useState<Schedule>(enquiry.schedule);
+  const [startDate, setStartDate] = useState<string>(
+    (enquiry.custom_meal_targets?.preferredStartDate as string) ||
+      enquiry.created_at.slice(0, 10) ||
+      todayISO()
+  );
+  const calculatedEndDate = computeEndDate(startDate, durationDays, schedule);
   const [selectedMeals, setSelectedMeals] = useState<MealType[]>(
     enquiry.meals.length > 0
       ? enquiry.meals.map((m) => m.meal.toLowerCase() as MealType)
@@ -1489,6 +1513,8 @@ function EditEnquiryModal({
           ...(enquiry.custom_meal_targets || {}),
           dietPreference,
           customAllocation,
+          preferredStartDate: startDate,
+          preferredEndDate: calculatedEndDate,
         },
         planType,
         durationDays,
@@ -1769,6 +1795,22 @@ function EditEnquiryModal({
               onChange={(e) => setDurationDays(Number(e.target.value) || 1)}
               className="mt-1 w-full rounded-xl border px-3 py-1.5 font-semibold"
             />
+          </div>
+          <div>
+            <label className="text-xs font-semibold text-muted-foreground">
+              Start Date → End Date
+            </label>
+            <div className="mt-1 flex items-center gap-2">
+              <input
+                type="date"
+                value={startDate}
+                onChange={(e) => setStartDate(e.target.value || todayISO())}
+                className="w-full rounded-xl border px-2.5 py-1.5 text-xs font-semibold"
+              />
+              <span className="shrink-0 rounded-lg bg-primary/10 px-2 py-1 text-xs font-bold text-primary">
+                → {ddmmyyyy(calculatedEndDate)}
+              </span>
+            </div>
           </div>
           <div>
             <label className="text-xs font-semibold text-muted-foreground">
