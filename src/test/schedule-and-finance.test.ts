@@ -29,6 +29,7 @@ import {
 import { computeEodSummary } from "../lib/eod-report";
 import {
   allocateTotalBoxesBySlot,
+  buildPerMealPlanDays,
   buildPlanDays,
   buildSubscriptionPlanDays,
   carryForwardDate,
@@ -999,5 +1000,65 @@ describe("Schedule Carry-Forward & 70/30 Financial Split", () => {
           100
       ) / 100;
     expect(ex2Sum).toBe(2000);
+  });
+
+  it("tracks Breakfast, Lunch, and Dinner days independently when only one meal is skipped", () => {
+    const start = "2026-12-01";
+    const sub = {
+      start_date: start,
+      duration_days: 26,
+      schedule: "mon_to_sat" as const,
+      meals: [
+        { meal: "Lunch" as const, time: "12:30 PM" },
+        { meal: "Dinner" as const, time: "07:30 PM" },
+      ],
+      target_macros: {},
+    };
+    const baseEnd = computeEndDate(start, 26, "mon_to_sat");
+    const cfLunchDate = carryForwardDate(baseEnd, "mon_to_sat", 0);
+
+    const logs: MealLogRecord[] = [
+      {
+        id: "l1",
+        subscription_id: "sub-ganesh",
+        client_id: "c-ganesh",
+        log_date: "2026-12-05",
+        meal_type: "lunch",
+        status: "skipped",
+        action_type: "skip",
+        is_carry_forward: false,
+      },
+      {
+        id: "l2",
+        subscription_id: "sub-ganesh",
+        client_id: "c-ganesh",
+        log_date: "2026-12-05",
+        meal_type: "dinner",
+        status: "delivered",
+        action_type: null,
+        is_carry_forward: false,
+      },
+      {
+        id: "l3",
+        subscription_id: "sub-ganesh",
+        client_id: "c-ganesh",
+        log_date: cfLunchDate,
+        meal_type: "lunch",
+        status: "scheduled",
+        action_type: "skip",
+        is_carry_forward: true,
+      },
+    ];
+
+    const combined = buildSubscriptionPlanDays(sub, logs);
+    const lunchTrack = buildPerMealPlanDays(combined, logs, "Lunch");
+    const dinnerTrack = buildPerMealPlanDays(combined, logs, "Dinner");
+
+    // Ganesh skipped 1 Lunch and took Dinner: Lunch spans 1..27 while Dinner stays 1..26
+    expect(lunchTrack).toHaveLength(27);
+    expect(lunchTrack[lunchTrack.length - 1].n).toBe(27);
+    expect(lunchTrack[lunchTrack.length - 1].carry).toBe(true);
+    expect(dinnerTrack).toHaveLength(26);
+    expect(dinnerTrack[dinnerTrack.length - 1].n).toBe(26);
   });
 });

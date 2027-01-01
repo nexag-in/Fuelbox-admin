@@ -543,6 +543,13 @@ export function AccountExpensePanel({
                             <Badge variant="amber">30% Reserve</Badge>
                           )}
                         </div>
+                        {(e.description || e.notes) && (
+                          <div className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
+                            {[e.description, e.notes]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </div>
+                        )}
                       </td>
                       <td className="p-2.5">
                         {e.quantity ? `${e.quantity} ${e.unit}` : "—"}

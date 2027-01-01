@@ -496,6 +496,51 @@ export function buildSubscriptionPlanDays(
   });
 }
 
+export interface MealTrackBox {
+  n: number;
+  date: string;
+  dayOfWeek: DayOfWeek;
+  carry: boolean;
+  meal: SubscriptionPlanDay["meals"][number];
+  sourceDay: SubscriptionPlanDay;
+}
+
+/**
+ * Splits a combined SubscriptionPlanDay[] schedule into independent per-meal tracking
+ * sequences (1..N_meal) so Breakfast, Lunch, and Dinner reflect their own individual skip
+ * carry-forwards and day counts separately.
+ */
+export function buildPerMealPlanDays(
+  days: SubscriptionPlanDay[],
+  logs: MealLogRecord[],
+  mealName: MealName
+): MealTrackBox[] {
+  const carryKeys = new Set(
+    logs
+      .filter((l) => l.is_carry_forward)
+      .map((l) => `${l.log_date}|${l.meal_type}`)
+  );
+
+  const out: MealTrackBox[] = [];
+  for (const d of days) {
+    const slotMeal = d.meals.find(
+      (m) => m.meal === mealName && m.plannedBoxes > 0
+    );
+    if (!slotMeal) continue;
+    const isCarry =
+      d.carry || carryKeys.has(`${d.date}|${slotMeal.mealType}`);
+    out.push({
+      n: out.length + 1,
+      date: d.date,
+      dayOfWeek: d.dayOfWeek,
+      carry: isCarry,
+      meal: slotMeal,
+      sourceDay: d,
+    });
+  }
+  return out;
+}
+
 export function computeBoxTypeSubscriptionStats(
   sub: {
     meals: MealSlot[];

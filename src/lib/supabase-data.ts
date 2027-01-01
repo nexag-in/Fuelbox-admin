@@ -1186,7 +1186,7 @@ export async function convertEnquiryToClient(params: {
   if (sErr) throw sErr;
 
   const balance = Math.max(0, round2(params.totalAmount - params.paidAmount));
-  const payDate = todayISO();
+  const payDate = params.startDate || todayISO();
   const { data: pay, error: pErr } = await supabase
     .from("payments")
     .insert({
@@ -1361,7 +1361,7 @@ export async function createDirectClient(params: {
   if (sErr) throw sErr;
 
   const balance = Math.max(0, round2(params.totalAmount - params.paidAmount));
-  const payDate = todayISO();
+  const payDate = params.startDate || todayISO();
   const { data: pay, error: pErr } = await supabase
     .from("payments")
     .insert({
@@ -1526,7 +1526,7 @@ export async function upgradeOrRenewSubscription(params: {
   if (sErr) throw sErr;
 
   const balance = Math.max(0, round2(params.totalAmount - params.paidAmount));
-  const payDate = todayISO();
+  const payDate = params.startDate || todayISO();
   const { data: pay, error: pErr } = await supabase
     .from("payments")
     .insert({
@@ -4232,6 +4232,7 @@ export async function convertPaymentEntryToFinance(params: {
   settings: AllocationSettings;
   boxes: number;
   totalPlanDays?: number;
+  paidOnOverride?: string;
   productRate: number;
   deliveryRate: number;
   kitchenRate: number;
@@ -4246,6 +4247,7 @@ export async function convertPaymentEntryToFinance(params: {
     settings,
     boxes,
     totalPlanDays,
+    paidOnOverride,
     productRate,
     deliveryRate,
     kitchenRate,
@@ -4300,6 +4302,24 @@ export async function convertPaymentEntryToFinance(params: {
   });
 
   const split = resolvePaymentSplit(autoSplit, params.customAllocation);
+  const effectivePaidDate =
+    paidOnOverride?.trim() || entry.paid_on || payment.payment_date || todayISO();
+
+  if (paidOnOverride && paidOnOverride.trim() && paidOnOverride !== entry.paid_on) {
+    const { error: peErr } = await supabase
+      .from("payment_entries")
+      .update({ paid_on: effectivePaidDate })
+      .eq("id", entry.id);
+    if (peErr) throw peErr;
+
+    if (payment.payment_date === entry.paid_on || otherPrior.length === 0) {
+      const { error: pErr } = await supabase
+        .from("payments")
+        .update({ payment_date: effectivePaidDate })
+        .eq("id", payment.id);
+      if (pErr) throw pErr;
+    }
+  }
 
   // Deactivate any previous active allocation tied directly to this entry
   await supabase
@@ -4319,7 +4339,7 @@ export async function convertPaymentEntryToFinance(params: {
     food_total_amount: split.foodTotalAmount,
     food_open_amount: split.foodOpenAmount,
     food_reserve_amount: split.foodReserveAmount,
-    allocation_date: entry.paid_on || payment.payment_date || todayISO(),
+    allocation_date: effectivePaidDate,
     active: true,
   };
 

@@ -78,12 +78,12 @@ import {
 } from "@/lib/scaling";
 import {
   addDays,
+  buildPerMealPlanDays,
   buildSubscriptionPlanDays,
   computeBoxTypeSubscriptionStats,
   computeEndDate,
   dailyPlannedBoxes,
   dayOfWeekForDate,
-  dayStatus,
   daySummary,
   ddmmyyyy,
   DEFAULT_MEAL_SLOTS,
@@ -772,6 +772,8 @@ export function ClientProfileView({
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
   const [selectedDay, setSelectedDay] = useState<PlanDay | null>(null);
+  const [selectedDayFocusMeal, setSelectedDayFocusMeal] =
+    useState<MealName | null>(null);
   const [deliveredQtyByMeal, setDeliveredQtyByMeal] = useState<
     Record<string, number>
   >({});
@@ -1428,16 +1430,16 @@ export function ClientProfileView({
         </Card>
       </div>
 
-      {/* Exact reference PlanTracker 26-Box Grid */}
+      {/* Separate Per-Meal Plan Tracker (Breakfast / Lunch / Dinner Individual 1..N Grids) */}
       {activeSub && (
-        <Card className="p-5">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <Card className="space-y-5 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="text-base font-bold">
                 Plan Tracker ({activeSub.type.toUpperCase()} · {activeSub.duration_days} Days)
               </h3>
               <p className="text-xs text-muted-foreground">
-                Click any box to mark Delivered (✓), Skipped (extends End Date +1 day), or Rejected
+                Each meal slot is tracked separately with its own day count (1 to N) and carry-forward end date. Click any box to mark Delivered (✓), Skipped (+1d), or Rejected.
               </p>
             </div>
             <div className="flex flex-wrap gap-3 text-[11px] text-muted-foreground">
@@ -1459,32 +1461,93 @@ export function ClientProfileView({
             </div>
           </div>
 
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(2.75rem,1fr))] gap-1.5">
-            {days.map((d) => {
-              const st = dayStatus(d);
-              const boxCls =
-                st === "delivered"
-                  ? "bg-day-done text-primary-foreground border-day-done"
-                  : st === "skipped"
-                    ? "bg-day-skip text-foreground border-day-skip"
-                    : st === "rejected"
-                      ? "bg-day-reject text-primary-foreground border-day-reject"
-                      : "bg-day-upcoming text-foreground border-primary/20";
+          <div className="space-y-4">
+            {mealNames.map((mealName) => {
+              const mealTrack = buildPerMealPlanDays(days, subLogs, mealName);
+              const deliveredCnt = mealTrack.filter(
+                (b) => b.meal.status === "delivered"
+              ).length;
+              const skippedCnt = mealTrack.filter(
+                (b) => b.meal.status === "skipped"
+              ).length;
+              const rejectedCnt = mealTrack.filter(
+                (b) => b.meal.status === "rejected"
+              ).length;
+              const pendingCnt = mealTrack.filter(
+                (b) => b.meal.status === "upcoming"
+              ).length;
+              const mealEndDate =
+                mealTrack[mealTrack.length - 1]?.date ?? activeSub.end_date;
 
               return (
-                <button
-                  key={d.date}
-                  type="button"
-                  onClick={() => setSelectedDay(d)}
-                  className={`flex aspect-square flex-col items-center justify-center rounded-lg border text-[11px] font-semibold leading-none transition hover:scale-[1.03] ${boxCls} ${
-                    d.carry ? "border-2 border-dashed border-foreground/50" : ""
-                  } ${d.date === today ? "ring-2 ring-ring ring-offset-1" : ""}`}
+                <div
+                  key={mealName}
+                  className="rounded-2xl border border-border/80 bg-muted/15 p-4"
                 >
-                  <span>{st === "delivered" ? <Check className="h-3.5 w-3.5 stroke-[3]" /> : d.n}</span>
-                  <span className="mt-0.5 text-[9px] font-normal opacity-80">
-                    {d.date.slice(8)}/{d.date.slice(5, 7)}
-                  </span>
-                </button>
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b pb-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-bold text-primary">
+                        {mealName}
+                      </span>
+                      <Badge variant="neutral">
+                        1 to {mealTrack.length} Days
+                      </Badge>
+                      {skippedCnt > 0 && (
+                        <Badge variant="amber">
+                          +{skippedCnt} Carry Forward
+                        </Badge>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2.5 text-[11px] font-semibold">
+                      <span className="text-emerald-700">✓ {deliveredCnt}</span>
+                      <span className="text-amber-700">Skip {skippedCnt}</span>
+                      <span className="text-rose-700">Rej {rejectedCnt}</span>
+                      <span className="text-muted-foreground">Rem {pendingCnt}</span>
+                      <span className="rounded bg-card px-2 py-0.5 text-primary ring-1 ring-border/70">
+                        End: {ddmmyyyy(mealEndDate)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-[repeat(auto-fill,minmax(2.75rem,1fr))] gap-1.5">
+                    {mealTrack.map((box) => {
+                      const st = box.meal.status;
+                      const boxCls =
+                        st === "delivered"
+                          ? "bg-day-done text-primary-foreground border-day-done"
+                          : st === "skipped"
+                            ? "bg-day-skip text-foreground border-day-skip"
+                            : st === "rejected"
+                              ? "bg-day-reject text-primary-foreground border-day-reject"
+                              : "bg-day-upcoming text-foreground border-primary/20";
+
+                      return (
+                        <button
+                          key={`${mealName}-${box.date}`}
+                          type="button"
+                          onClick={() => {
+                            setSelectedDay(box.sourceDay);
+                            setSelectedDayFocusMeal(mealName);
+                          }}
+                          className={`flex aspect-square flex-col items-center justify-center rounded-lg border text-[11px] font-semibold leading-none transition hover:scale-[1.03] ${boxCls} ${
+                            box.carry ? "border-2 border-dashed border-foreground/50" : ""
+                          } ${box.date === today ? "ring-2 ring-ring ring-offset-1" : ""}`}
+                        >
+                          <span>
+                            {st === "delivered" ? (
+                              <Check className="h-3.5 w-3.5 stroke-[3]" />
+                            ) : (
+                              box.n
+                            )}
+                          </span>
+                          <span className="mt-0.5 text-[9px] font-normal opacity-80">
+                            {box.date.slice(8)}/{box.date.slice(5, 7)}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               );
             })}
           </div>
@@ -1555,8 +1618,11 @@ export function ClientProfileView({
       {selectedDay && (
         <Modal
           open
-          onClose={() => setSelectedDay(null)}
-          title={`Day ${selectedDay.n} · ${ddmmyyyy(selectedDay.date)} (${selectedDay.dayOfWeek})`}
+          onClose={() => {
+            setSelectedDay(null);
+            setSelectedDayFocusMeal(null);
+          }}
+          title={`${selectedDayFocusMeal ? `${selectedDayFocusMeal} · ` : ""}${ddmmyyyy(selectedDay.date)} (${selectedDay.dayOfWeek})`}
           subtitle={
             selectedDay.carry
               ? "Carried-forward delivery day from an earlier skipped meal"
@@ -1566,6 +1632,13 @@ export function ClientProfileView({
           <div className="space-y-3">
             {selectedDay.meals
               .filter((m) => (m.plannedBoxes ?? 1) > 0)
+              .slice()
+              .sort((a, b) => {
+                if (!selectedDayFocusMeal) return 0;
+                if (a.meal === selectedDayFocusMeal) return -1;
+                if (b.meal === selectedDayFocusMeal) return 1;
+                return 0;
+              })
               .map((m) => {
               const slot = activeSub?.meals.find((sl) => sl.meal === m.meal);
               const plannedBoxes = m.plannedBoxes ?? slotBoxCount(slot);
@@ -1575,14 +1648,22 @@ export function ClientProfileView({
                 1,
                 Math.min(plannedBoxes, deliveredQtyByMeal[qtyKey] ?? plannedBoxes)
               );
+              const isFocusedMeal = selectedDayFocusMeal === m.meal;
               return (
                 <div
                   key={m.meal}
-                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3"
+                  className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3 ${
+                    isFocusedMeal ? "border-primary bg-accent/25" : ""
+                  }`}
                 >
                   <div>
                     <div className="font-bold">
                       {m.meal}
+                      {isFocusedMeal && (
+                        <span className="ml-2 rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-bold text-primary">
+                          Selected
+                        </span>
+                      )}
                       {(plannedBoxes > 1 || selectedDay.carry) && (
                         <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
                           Planned: {plannedBoxes} box{plannedBoxes > 1 ? "es" : ""}

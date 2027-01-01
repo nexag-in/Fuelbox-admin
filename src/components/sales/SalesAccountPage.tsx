@@ -983,6 +983,15 @@ function SalesExpenseHistory({
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
 
+  const paymentClientMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of data.payments) {
+      const c = data.clients.find((cl) => cl.id === p.client_id);
+      if (c) map.set(p.id, `${c.name} (${c.code})`);
+    }
+    return map;
+  }, [data.payments, data.clients]);
+
   const rows = useMemo(
     () =>
       data.expenses.filter(
@@ -991,13 +1000,29 @@ function SalesExpenseHistory({
             ((account === "food" || account === "product") &&
               isProfitLinkedExpenseFor(e, account))) &&
           inBounds(e.expense_date, bounds[0], bounds[1]) &&
-          [e.category, e.party, e.item_name, e.description, e.txn_id]
+          [e.category, e.party, e.item_name, e.description, e.notes, e.txn_id]
             .join(" ")
             .toLowerCase()
             .includes(q.toLowerCase())
       ),
     [data.expenses, account, bounds[0], bounds[1], q]
   );
+
+  const allocRows = useMemo(
+    () =>
+      data.paymentAllocations
+        .filter((a) => a.active && allocAmount(a, account) > 0)
+        .filter((a) => inBounds(a.allocation_date, bounds[0], bounds[1]))
+        .filter((a) => {
+          const clientLabel = paymentClientMap.get(a.payment_id) ?? "";
+          return `${a.txn_id} ${clientLabel}`
+            .toLowerCase()
+            .includes(q.toLowerCase());
+        }),
+    [data.paymentAllocations, account, bounds[0], bounds[1], paymentClientMap, q]
+  );
+
+  const allocTotal = allocRows.reduce((sum, a) => sum + allocAmount(a, account), 0);
 
   const total = rows
     .filter((e) => e.status === "active" && e.account === account)
@@ -1023,23 +1048,28 @@ function SalesExpenseHistory({
     <div className="space-y-4">
       <div>
         <h2 className="font-serif text-xl font-bold">
-          {ACCOUNT_LABEL[account]} – Expense History
+          {ACCOUNT_LABEL[account]} – Transactions
         </h2>
         <p className="text-sm text-muted-foreground">
-          {rows.length} entries · Active Total {rupee(total)}
+          {allocRows.length} allocation{allocRows.length === 1 ? "" : "s"} (
+          {rupee(allocTotal)}) · {rows.length} expense entr
+          {rows.length === 1 ? "y" : "ies"} ({rupee(total)})
         </p>
       </div>
 
       <Card className="rounded-2xl border bg-card p-4 shadow-sm">
         <div className="mb-4 flex flex-wrap gap-2">
           <input
-            placeholder="Search category, supplier, item…"
+            placeholder="Search category, supplier, item, reason, client, TXN…"
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            className="h-9 w-full max-w-xs rounded-md border border-input bg-card px-3 text-sm"
+            className="h-9 w-full max-w-sm rounded-md border border-input bg-card px-3 text-sm"
           />
         </div>
 
+        <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-muted-foreground">
+          Expense &amp; Settlement Transactions ({rows.length})
+        </h3>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead>
@@ -1058,13 +1088,17 @@ function SalesExpenseHistory({
               </tr>
             </thead>
             <tbody className="divide-y">
-              {rows.map((e) => (
+              {rows.map((e) => {
+                const detailReason = [e.description, e.notes]
+                  .filter(Boolean)
+                  .join(" · ");
+                return (
                 <tr
                   key={e.id}
                   className={e.status !== "active" ? "opacity-50" : ""}
                 >
-                  <td className="py-2.5 pr-3 font-mono">{e.txn_id}</td>
-                  <td className="py-2.5 pr-3">{ddmmyyyy(e.expense_date)}</td>
+                  <td className="py-2.5 pr-3 font-mono whitespace-nowrap">{e.txn_id}</td>
+                  <td className="py-2.5 pr-3 whitespace-nowrap">{ddmmyyyy(e.expense_date)}</td>
                   <td className="py-2.5 pr-3">
                     <span>{e.category}</span>
                     {account !== "profit" &&
@@ -1076,22 +1110,28 @@ function SalesExpenseHistory({
                       )}
                   </td>
                   <td className="py-2.5 pr-3">{e.party || "—"}</td>
-                  <td className="max-w-48 truncate py-2.5 pr-3">
-                    {[e.item_name, e.description].filter(Boolean).join(" · ") ||
-                      "—"}
+                  <td className="min-w-[200px] max-w-sm py-2.5 pr-3">
+                    <div className="font-medium text-foreground">
+                      {e.item_name || "—"}
+                    </div>
+                    {detailReason && detailReason !== e.item_name && (
+                      <div className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
+                        {detailReason}
+                      </div>
+                    )}
                   </td>
                   {account === "food" && (
-                    <td className="py-2.5 pr-3">
+                    <td className="py-2.5 pr-3 whitespace-nowrap">
                       {e.uses_reserve ? "30% Reserve" : "70% Open"}
                     </td>
                   )}
-                  <td className="py-2.5 pr-3">
+                  <td className="py-2.5 pr-3 whitespace-nowrap">
                     {e.quantity != null ? `${e.quantity} ${e.unit}` : "—"}
                   </td>
-                  <td className="py-2.5 pr-3 text-right font-medium">
+                  <td className="py-2.5 pr-3 text-right font-medium whitespace-nowrap text-destructive">
                     {rupee(e.amount)}
                   </td>
-                  <td className="py-2.5 text-right">
+                  <td className="py-2.5 text-right whitespace-nowrap">
                     {e.status === "active" ? (
                       <div className="inline-flex gap-1">
                         <Button
@@ -1122,12 +1162,72 @@ function SalesExpenseHistory({
                     )}
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
           {rows.length === 0 && (
             <p className="py-8 text-center text-sm text-muted-foreground">
               No expenses found.
+            </p>
+          )}
+        </div>
+      </Card>
+
+      <Card className="rounded-2xl border bg-card p-4 shadow-sm">
+        <h3 className="mb-2 text-xs font-bold uppercase tracking-wider text-muted-foreground">
+          Incoming Client Allocations ({allocRows.length}) · Total {rupee(allocTotal)}
+        </h3>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="border-b text-muted-foreground">
+                <th className="py-2 pr-3">Date</th>
+                <th className="py-2 pr-3">Client</th>
+                <th className="py-2 pr-3">Txn ID</th>
+                <th className="py-2 pr-3 text-right">Boxes</th>
+                {account === "food" && (
+                  <>
+                    <th className="py-2 pr-3 text-right">70% Open</th>
+                    <th className="py-2 pr-3 text-right">30% Reserve</th>
+                  </>
+                )}
+                <th className="py-2 text-right">Allocated Amount</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y">
+              {allocRows.map((a) => (
+                <tr key={a.id}>
+                  <td className="py-2 pr-3 whitespace-nowrap">
+                    {ddmmyyyy(a.allocation_date)}
+                  </td>
+                  <td className="py-2 pr-3 font-medium">
+                    {paymentClientMap.get(a.payment_id) ?? "—"}
+                  </td>
+                  <td className="py-2 pr-3 font-mono whitespace-nowrap">
+                    {a.txn_id}
+                  </td>
+                  <td className="py-2 pr-3 text-right">{a.boxes}</td>
+                  {account === "food" && (
+                    <>
+                      <td className="py-2 pr-3 text-right">
+                        {rupee(a.food_open_amount)}
+                      </td>
+                      <td className="py-2 pr-3 text-right">
+                        {rupee(a.food_reserve_amount)}
+                      </td>
+                    </>
+                  )}
+                  <td className="py-2 text-right font-semibold text-primary">
+                    +{rupee(allocAmount(a, account))}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {allocRows.length === 0 && (
+            <p className="py-6 text-center text-sm text-muted-foreground">
+              No incoming allocations found for this filter.
             </p>
           )}
         </div>

@@ -7,6 +7,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Copy,
   Download,
   Edit3,
   Eye,
@@ -53,6 +54,7 @@ import {
   getDisplayIngredients,
   getStandardIngredientPerUnit,
   MEAL_LABEL_MAP,
+  type DayOfWeek,
   type IngredientUnit,
   type MealType,
 } from "@/lib/master-menu";
@@ -452,6 +454,8 @@ export function QuotationGenerator({
   const [addingToMealKey, setAddingToMealKey] = useState<string | null>(null);
   const [newIngSelection, setNewIngSelection] = useState<string>("Chicken");
   const [editingMenuKey, setEditingMenuKey] = useState<string | null>(null);
+  const [applyToMealKey, setApplyToMealKey] = useState<string | null>(null);
+  const [applyToDays, setApplyToDays] = useState<DayOfWeek[]>([]);
 
   const skipAutoMenuResetRef = useRef<boolean>(
     Boolean(
@@ -956,6 +960,60 @@ export function QuotationGenerator({
       delete next[key];
       return next;
     });
+  }
+
+  function openApplyToSelector(sourceMeal: ScaledMeal) {
+    const key = `${sourceMeal.day}:${sourceMeal.meal}`;
+    if (applyToMealKey === key) {
+      setApplyToMealKey(null);
+      return;
+    }
+    const activeDays =
+      schedule === "mon_to_fri" ? DAYS_OF_WEEK.slice(0, 5) : DAYS_OF_WEEK;
+    setApplyToDays(activeDays.filter((d) => d !== sourceMeal.day));
+    setApplyToMealKey(key);
+  }
+
+  function handleApplyMealToDays(sourceMeal: ScaledMeal, targetDays: DayOfWeek[]) {
+    const validTargets = targetDays.filter((d) => d !== sourceMeal.day);
+    if (validTargets.length === 0) {
+      toast.error("Select at least one other day to apply this meal to.");
+      return;
+    }
+    const stamped = Date.now();
+    setEditedMealsByKey((prev) => {
+      const next = { ...prev };
+      validTargets.forEach((targetDay, dIdx) => {
+        const dayIndex = (DAYS_OF_WEEK.indexOf(targetDay) + 1) as
+          | 1
+          | 2
+          | 3
+          | 4
+          | 5
+          | 6;
+        const dayPrefix = targetDay.toLowerCase().slice(0, 3);
+        const clonedIngredients = sourceMeal.ingredients.map((ing, iIdx) => ({
+          ...ing,
+          id: `${dayPrefix}-${sourceMeal.meal}-apply-${stamped}-${dIdx}-${iIdx}`,
+        }));
+        const baseCopy: ScaledMeal = {
+          ...sourceMeal,
+          day: targetDay,
+          dayIndex,
+          ingredients: clonedIngredients,
+        };
+        next[`${targetDay}:${sourceMeal.meal}`] = recalculateEditedMeal(
+          baseCopy,
+          clonedIngredients,
+          sourceMeal.title
+        );
+      });
+      return next;
+    });
+    setApplyToMealKey(null);
+    toast.success(
+      `Applied ${sourceMeal.day} ${sourceMeal.mealLabel} ("${sourceMeal.title}") to ${validTargets.length} day(s)!`
+    );
   }
 
   function handleAddIngredientToMeal(mealObj: ScaledMeal, templateName: string) {
@@ -3401,6 +3459,80 @@ export function QuotationGenerator({
                           const mealKey = `${m.day}:${m.meal}`;
                           const isMealEdited = Boolean(editedMealsByKey[mealKey]);
                           const isEditingThisMeal = editingMenuKey === mealKey;
+                          const isApplyOpen = applyToMealKey === mealKey;
+                          const availableTargetDays = (
+                            schedule === "mon_to_fri"
+                              ? DAYS_OF_WEEK.slice(0, 5)
+                              : DAYS_OF_WEEK
+                          ).filter((d) => d !== m.day);
+
+                          const applyToPopover = isApplyOpen && (
+                            <div className="mt-2 space-y-2 rounded-xl border border-primary/40 bg-card p-2.5 text-xs shadow-xs">
+                              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                <span className="text-[11px] font-bold text-primary">
+                                  Apply {m.day} {m.mealLabel} to:
+                                </span>
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => setApplyToDays(availableTargetDays)}
+                                    className="rounded border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[10px] font-semibold text-primary hover:bg-primary/20"
+                                  >
+                                    All Days
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setApplyToDays([])}
+                                    className="rounded border px-1.5 py-0.5 text-[10px] font-semibold text-muted-foreground hover:bg-muted"
+                                  >
+                                    Clear
+                                  </button>
+                                </div>
+                              </div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {availableTargetDays.map((td) => {
+                                  const checked = applyToDays.includes(td);
+                                  return (
+                                    <button
+                                      key={td}
+                                      type="button"
+                                      onClick={() =>
+                                        setApplyToDays((prev) =>
+                                          prev.includes(td)
+                                            ? prev.filter((x) => x !== td)
+                                            : [...prev, td]
+                                        )
+                                      }
+                                      className={`rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${
+                                        checked
+                                          ? "border-primary bg-primary text-primary-foreground"
+                                          : "bg-background text-muted-foreground hover:text-foreground"
+                                      }`}
+                                    >
+                                      {td.slice(0, 3)}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              <div className="flex justify-end gap-1.5 pt-1">
+                                <button
+                                  type="button"
+                                  onClick={() => setApplyToMealKey(null)}
+                                  className="rounded-lg border px-2.5 py-1 text-[11px] font-semibold text-muted-foreground hover:bg-muted"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={applyToDays.length === 0}
+                                  onClick={() => handleApplyMealToDays(m, applyToDays)}
+                                  className="inline-flex items-center gap-1 rounded-lg bg-primary px-2.5 py-1 text-[11px] font-bold text-primary-foreground hover:opacity-90 disabled:opacity-40"
+                                >
+                                  <Copy className="h-3 w-3" /> Apply ({applyToDays.length})
+                                </button>
+                              </div>
+                            </div>
+                          );
 
                           if (!isEditingThisMeal) {
                             return (
@@ -3433,6 +3565,18 @@ export function QuotationGenerator({
                                         <RotateCcw className="h-2.5 w-2.5" /> Reset
                                       </button>
                                     )}
+                                    <button
+                                      type="button"
+                                      onClick={() => openApplyToSelector(m)}
+                                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold transition ${
+                                        isApplyOpen
+                                          ? "border-primary bg-primary/10 text-primary"
+                                          : "bg-card text-foreground hover:border-primary/50 hover:text-primary"
+                                      }`}
+                                      title={`Copy ${m.day} ${m.mealLabel} to other days`}
+                                    >
+                                      <Copy className="h-3 w-3" /> Apply To
+                                    </button>
                                     <button
                                       type="button"
                                       onClick={() => setEditingMenuKey(mealKey)}
@@ -3469,6 +3613,7 @@ export function QuotationGenerator({
                                     )
                                     .join(", ")}
                                 </div>
+                                {applyToPopover}
                               </div>
                             );
                           }
@@ -3517,6 +3662,18 @@ export function QuotationGenerator({
                                   )}
                                   <button
                                     type="button"
+                                    onClick={() => openApplyToSelector(m)}
+                                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold transition ${
+                                      isApplyOpen
+                                        ? "border-primary bg-primary/10 text-primary"
+                                        : "bg-card text-foreground hover:border-primary/50 hover:text-primary"
+                                    }`}
+                                    title={`Copy ${m.day} ${m.mealLabel} to other days`}
+                                  >
+                                    <Copy className="h-3 w-3" /> Apply To
+                                  </button>
+                                  <button
+                                    type="button"
                                     onClick={() => {
                                       setEditingMenuKey(null);
                                       setAddingToMealKey(null);
@@ -3527,6 +3684,7 @@ export function QuotationGenerator({
                                   </button>
                                 </div>
                               </div>
+                              {applyToPopover}
 
                               {/* Crisp Meal Macro Pills */}
                               <div className="flex flex-wrap gap-1.5 text-[11px]">

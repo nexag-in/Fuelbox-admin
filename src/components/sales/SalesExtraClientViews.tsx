@@ -18,10 +18,11 @@ import {
   type MealSlotPayMap,
 } from "@/lib/meal-payment";
 import {
+  buildPerMealPlanDays,
   buildSubscriptionPlanDays,
   computeEndDate,
-  daySummary,
   ddmmyyyy,
+  MEAL_ORDER,
   todayISO,
 } from "@/lib/schedule";
 import {
@@ -63,19 +64,34 @@ export function SalesTrackingView({
           .map((s) => {
             const logs = data.mealLogs.filter((l) => l.subscription_id === s.id);
             const days = buildSubscriptionPlanDays(s, logs);
-            return { c, s, days };
+            const activeMealNames = MEAL_ORDER.filter((mn) =>
+              s.meals.some((sl) => sl.meal === mn)
+            );
+            const mealTracks = activeMealNames.map((mealName) => ({
+              mealName,
+              boxes: buildPerMealPlanDays(days, logs, mealName),
+            }));
+            return { c, s, days, mealTracks };
           })
       );
   }, [data.clients, data.subscriptions, data.mealLogs, ql]);
 
-  const counts = daySummary(rows.flatMap((r) => r.days));
+  const allMealBoxes = rows.flatMap((r) =>
+    r.mealTracks.flatMap((mt) => mt.boxes)
+  );
+  const counts = {
+    total: allMealBoxes.length,
+    delivered: allMealBoxes.filter((b) => b.meal.status === "delivered").length,
+    skipped: allMealBoxes.filter((b) => b.meal.status === "skipped").length,
+    remaining: allMealBoxes.filter((b) => b.meal.status === "upcoming").length,
+  };
 
   return (
     <div className="space-y-5">
       <SalesPageHeader
         eyebrow="Deliveries"
         title="Tracking"
-        subtitle="Day-by-day delivery tracker for every running plan: delivered, skipped, rejected, and upcoming boxes."
+        subtitle="Separate meal-by-meal (Breakfast, Lunch, Dinner) day tracker for every running plan."
       />
 
       <div className="relative">
@@ -136,8 +152,11 @@ export function SalesTrackingView({
         </p>
       )}
 
-      {rows.map(({ c, s, days }) => {
-        const sum = daySummary(days);
+      {rows.map(({ c, s, mealTracks }) => {
+        const planBoxes = mealTracks.flatMap((mt) => mt.boxes);
+        const planDelivered = planBoxes.filter(
+          (b) => b.meal.status === "delivered"
+        ).length;
         return (
           <div key={s.id} className="rounded-2xl border bg-card p-4 shadow-sm">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -153,13 +172,13 @@ export function SalesTrackingView({
                   {c.name}
                 </button>
                 <p className="text-xs capitalize text-muted-foreground">
-                  {s.type} · {s.meals.map((m) => m.meal).join(", ")} · ends{" "}
-                  {ddmmyyyy(s.end_date)}
+                  {s.type} · {s.duration_days}d ·{" "}
+                  {s.meals.map((m) => m.meal).join(", ")}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="rounded-full bg-secondary px-2.5 py-0.5 font-medium">
-                  Delivered {sum.delivered}/{sum.total}
+                  Delivered {planDelivered}/{planBoxes.length}
                 </span>
                 <Button
                   size="sm"
@@ -170,29 +189,85 @@ export function SalesTrackingView({
                 </Button>
               </div>
             </div>
-            <div className="flex flex-wrap gap-1.5">
-              {days.map((d) => {
-                const allDel =
-                  d.meals.length > 0 &&
-                  d.meals.every((m) => m.status === "delivered");
-                const hasSkip = d.meals.some((m) => m.status === "skipped");
-                const hasRej = d.meals.some((m) => m.status === "rejected");
-                const cls = allDel
-                  ? "bg-day-done text-primary-foreground"
-                  : hasRej
-                    ? "bg-day-reject text-primary-foreground"
-                    : hasSkip
-                      ? "bg-day-skip text-foreground"
-                      : d.date === today
-                        ? "border-primary bg-day-upcoming text-foreground ring-1 ring-primary"
-                        : "bg-day-upcoming text-foreground";
+
+            <div className="space-y-3">
+              {mealTracks.map(({ mealName, boxes }) => {
+                const delCnt = boxes.filter(
+                  (b) => b.meal.status === "delivered"
+                ).length;
+                const skipCnt = boxes.filter(
+                  (b) => b.meal.status === "skipped"
+                ).length;
+                const rejCnt = boxes.filter(
+                  (b) => b.meal.status === "rejected"
+                ).length;
+                const remCnt = boxes.filter(
+                  (b) => b.meal.status === "upcoming"
+                ).length;
+                const mealEndDate =
+                  boxes[boxes.length - 1]?.date ?? s.end_date;
+
                 return (
                   <div
-                    key={d.date}
-                    title={`Day ${d.n} · ${ddmmyyyy(d.date)}`}
-                    className={`flex h-9 w-9 flex-col items-center justify-center rounded-lg border text-[11px] font-semibold ${cls}`}
+                    key={`${s.id}-${mealName}`}
+                    className="rounded-xl border border-border/80 bg-muted/15 p-3"
                   >
-                    <span>{d.n}</span>
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b pb-2 text-xs">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-bold text-primary">
+                          {mealName}
+                        </span>
+                        <Badge variant="neutral">
+                          1 to {boxes.length} Days
+                        </Badge>
+                        {skipCnt > 0 && (
+                          <Badge variant="amber">
+                            +{skipCnt} Carry Fwd
+                          </Badge>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold">
+                        <span className="text-emerald-700">✓ {delCnt}</span>
+                        <span className="text-amber-700">Skip {skipCnt}</span>
+                        <span className="text-rose-700">Rej {rejCnt}</span>
+                        <span className="text-muted-foreground">Rem {remCnt}</span>
+                        <span className="rounded bg-card px-2 py-0.5 text-primary ring-1 ring-border/70">
+                          Ends {ddmmyyyy(mealEndDate)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      {boxes.map((box) => {
+                        const st = box.meal.status;
+                        const cls =
+                          st === "delivered"
+                            ? "bg-day-done text-primary-foreground"
+                            : st === "rejected"
+                              ? "bg-day-reject text-primary-foreground"
+                              : st === "skipped"
+                                ? "bg-day-skip text-foreground"
+                                : box.date === today
+                                  ? "border-primary bg-day-upcoming text-foreground ring-1 ring-primary"
+                                  : "bg-day-upcoming text-foreground";
+                        return (
+                          <div
+                            key={`${mealName}-${box.date}`}
+                            title={`${mealName} Day ${box.n} · ${ddmmyyyy(box.date)} (${st})`}
+                            className={`flex h-10 w-10 flex-col items-center justify-center rounded-lg border text-[11px] font-semibold leading-none ${cls} ${
+                              box.carry
+                                ? "border-2 border-dashed border-foreground/50"
+                                : ""
+                            }`}
+                          >
+                            <span>{box.n}</span>
+                            <span className="mt-0.5 text-[9px] font-normal opacity-80">
+                              {box.date.slice(8)}/{box.date.slice(5, 7)}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 );
               })}

@@ -354,6 +354,9 @@ function ConvertBillDetailPage({
         : null
   );
   const [saving, setSaving] = useState(false);
+  const [paidOnDate, setPaidOnDate] = useState<string>(
+    entry.paid_on || sub?.start_date || ""
+  );
 
   const mealBreakdown = useMemo(
     () =>
@@ -464,6 +467,7 @@ function ConvertBillDetailPage({
         settings: data.settings,
         boxes: initialBoxes,
         totalPlanDays,
+        paidOnOverride: paidOnDate,
         productRate,
         deliveryRate,
         kitchenRate,
@@ -492,9 +496,27 @@ function ConvertBillDetailPage({
             <h2 className="text-xl font-extrabold text-slate-900">
               {client?.name || "Client"} ({client?.code || "—"}) — Paid Bill Review
             </h2>
-            <p className="text-xs text-slate-500">
-              TXN {entry.txn_id || payment.txn_id} · Paid on {ddmmyyyy(entry.paid_on)} via {entry.method}
-            </p>
+            <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-slate-500">
+              <span>
+                TXN {entry.txn_id || payment.txn_id} via {entry.method} · Paid Date:
+              </span>
+              <input
+                type="date"
+                value={paidOnDate}
+                onChange={(e) => setPaidOnDate(e.target.value)}
+                aria-label="Paid Date"
+                className="rounded-lg border border-slate-300 bg-white px-2 py-0.5 text-xs font-semibold text-slate-800"
+              />
+              {sub?.start_date && paidOnDate !== sub.start_date && (
+                <button
+                  type="button"
+                  onClick={() => setPaidOnDate(sub.start_date)}
+                  className="rounded-lg border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100"
+                >
+                  Use Plan Start ({ddmmyyyy(sub.start_date)})
+                </button>
+              )}
+            </div>
           </div>
         </div>
         {converted ? (
